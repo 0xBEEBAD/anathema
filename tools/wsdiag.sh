@@ -6,6 +6,16 @@ exec >/dev/console 2>&1
 WS=/System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
 L=/bin/launchctl
 echo "wsdiag: start"
+# if /tmp is not writable a redirect would fail in sh before anything runs; send output to /dev/null then
+O1=/tmp/wsdiag.t1
+O2=/tmp/wsdiag.t2
+if /bin/sh -c ': > /tmp/wsdiag.probe' 2>/dev/null; then
+	echo "wsdiag: /tmp writable"
+else
+	echo "wsdiag: /tmp NOT writable, T1 and T2 errors go to the console, T2 and T3 will be skipped or fail"
+	O1=/dev/null
+	O2=/dev/null
+fi
 /bin/sleep 60
 echo "wsdiag: T0 launchd view of the job"
 $L print system/com.apple.WindowServer 2>&1 | /usr/bin/grep -E 'state|last exit|spawn type|program|exit|pid|runs|errno' | /usr/bin/head -12
@@ -14,7 +24,7 @@ $L print system/com.apple.WindowServer 2>&1 | /usr/bin/grep -E 'state|last exit|
 
 # T1: exec the original path straight from sh (no launchd job attributes, no xpcproxy)
 echo "wsdiag: T1 direct exec of the original path"
-$WS -daemon >/tmp/wsdiag.t1 2>&1 &
+$WS -daemon >$O1 2>/dev/console &
 P=$!
 /bin/sleep 10
 if /bin/kill -0 $P 2>/dev/null; then
@@ -24,14 +34,14 @@ else
 	wait $P
 	echo "wsdiag: T1 exited rc=$?"
 fi
-/usr/bin/head -3 /tmp/wsdiag.t1
+[ $O1 = /dev/null ] || /usr/bin/head -3 $O1
 
 # T2: exec a plain copy (keeps the embedded signature, drops the decmpfs file)
 echo "wsdiag: T2 direct exec of a copy in /tmp"
 if /bin/cat $WS > /tmp/ws.copy 2>/tmp/wsdiag.t2cat; then
 	/bin/chmod 755 /tmp/ws.copy
 	/bin/ls -l /tmp/ws.copy
-	/tmp/ws.copy -daemon >/tmp/wsdiag.t2 2>&1 &
+	/tmp/ws.copy -daemon >$O2 2>/dev/console &
 	P=$!
 	/bin/sleep 10
 	if /bin/kill -0 $P 2>/dev/null; then
@@ -41,7 +51,7 @@ if /bin/cat $WS > /tmp/ws.copy 2>/tmp/wsdiag.t2cat; then
 		wait $P
 		echo "wsdiag: T2 exited rc=$?"
 	fi
-	/usr/bin/head -3 /tmp/wsdiag.t2
+	[ $O2 = /dev/null ] || /usr/bin/head -3 $O2
 else
 	echo "wsdiag: T2 cat of the binary failed:"
 	/usr/bin/head -2 /tmp/wsdiag.t2cat

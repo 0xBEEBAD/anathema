@@ -30,6 +30,10 @@ How to read it (verify; the output wording is a guess):
 | T1 runs (alive or any rc other than ENOENT) | exec works; the failure is launchd/xpcproxy job spawn | T3 vs T4: T3 runs and the real job doesn't = job attributes (`Interactive`, `MachServices`); T4 runs = timing, install `startws.sh` |
 | T1 brings WindowServer up | that is the goal | the GPU payload is next |
 
+If T1 or T2 print shell syntax-error noise instead of "No such file", exec returned ENOEXEC (sh falls back to running
+the file as a script), not ENOENT. The script prints whether `/tmp` is writable first; when it isn't, T1/T2 send errors
+to the console so the shell's own message is visible. In QEMU, grep for `wsdiag:` directly (`finalize.sh`'s `head -120` may be used up).
+
 Before rebuilding anything: grep rift's existing `/tmp/fin_clean.log` (the QEMU boot of `finalize.sh`)
 for `WindowServer|posix_spawn`. If QEMU shows the same errno 2, iterate there, not on the Ryzen.
 
