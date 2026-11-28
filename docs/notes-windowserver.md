@@ -153,10 +153,6 @@ Everything works on the APFS partition backup or an extracted file. Nothing writ
    an embedded launch-constraint requirement is present (`codesign -d -r- ws.bin`). A constraint that
    names a parent (launchd) or a trust-cache category would be the thing the missing trust cache can't
    answer (verify).
-5. **A direct decmpfs read test at exec size.** `dd if=<WindowServer> bs=1 skip=47000 count=568` via
-   the extract output is not useful; the kernel reads through decmpfs, so the host test above is the
-   best read-only proxy.
-
 If checks 1-3 are clean (log path is WindowServer, fork valid, entitlements unremarkable), neither (a)
 nor (b) fits and the next step is not another desk check. It needs a boot with kernel-side logging of
 `posix_spawn`/`exec_activate_image` return paths (a code change, outside the read-only constraint) or a
