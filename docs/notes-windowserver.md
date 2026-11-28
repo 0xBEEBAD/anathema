@@ -5,7 +5,112 @@ files were opened. The evidence is the repo (loader, `tools/`, `TODO.md`) and th
 on the real PC, launchd and most daemons start, but launchd's `posix_spawn` of WindowServer fails with
 errno 2.
 
-## Update 3: the exec itself (2026-11-28)
+## Update 4: the plist is clean (2026-11-28)
+
+New evidence from riftsclaude, read-only on the stick's root: `com.apple.WindowServer.plist` has
+exactly four top-level keys: `Label`, `MachServices`, `POSIXSpawnType`, `ProgramArguments`.
+
+### Refuted by this
+
+- No `StandardOutPath` / `StandardErrorPath`, so a stdout/stderr file action into a missing directory
+  is **refuted** (update 3 ranking 1, first half).
+- No leftover `_` key, so a helper or special spawn path selected by a leftover key is **refuted for
+  anything the plist can express** (update 3 ranking 1, second half). A helper chosen inside launchd or
+  xpcproxy without a plist key is not excluded, but nothing in the repo or the plist suggests one.
+- `ProgramArguments[0]` is the existing file, and there is no `Program`, `WorkingDirectory` or
+  `RootDirectory`, so "path missing on the root" stays **refuted** (updates 2 and 3).
+- The `_Conclave` strip left a valid plist with the key and its value fully gone.
+
+Nothing in the plist names a path other than the executable. Whatever returns ENOENT is not in the job
+definition. It is in the exec of that file, or in something launchd or the kernel does around the spawn
+for this job.
+
+### `POSIXSpawnType`: what it changes (value not reported yet)
+
+Not from the repo; from public launchd/XNU behaviour (verify against macOS 27). The key takes
+`Interactive`, `Adaptive`, `App`, `Background`, `Standard` and `System` (and some newer values; verify).
+launchd maps it to the process type it sets on the spawn attributes
+(`posix_spawnattr_setprocesstype_np`: `POSIX_SPAWN_PROC_TYPE_DAEMON_INTERACTIVE`, `_DAEMON_ADAPTIVE`,
+`_APP_DEFAULT`, `_DAEMON_BACKGROUND`, `_DAEMON_STANDARD`, `_SYSTEM`). In the kernel the type is read in
+`exec_handle_spawn_attr` and applied as the task's apptype: QoS and CPU/IO priority class, jetsam
+band and memory limits, throttling, App Nap and "adaptive" behaviour.
+
+- It changes scheduling and memory policy. It does not change path lookup, the dylinker, or which file
+  is opened.
+- A bad or unsupported value would give `EINVAL` from the attribute handling, or `EPERM` if the
+  caller may not set it. I know of no route from it to `ENOENT`.
+- Possible dependencies this kernel lacks: the Interactive/Adaptive types touch jetsam and the
+  scheduler's QoS tables, which the early-VM and AMD patches don't touch (verify). If that were
+  broken, every daemon of that type would fail the same way, not only WindowServer.
+- WindowServer's real value is, from memory, `Interactive` (verify; it is the one thing to read from
+  the plist). Other daemons use `Standard`, `Adaptive` or none, so WindowServer may be the only job
+  here with an `Interactive` spawn. That makes it WindowServer-specific, but I still don't see ENOENT
+  coming from it.
+
+Verdict: low. Cheap to read, and worth reading because it is the one WindowServer-specific input left
+in the plist.
+
+### What is left, re-ranked
+
+Everything below is open. None is supported by direct evidence; the ranking is by fit.
+
+| # | cause | gives ENOENT? | would it also break xpcproxy? |
+| --- | --- | --- | --- |
+| 1 | **WindowServer's `LC_LOAD_DYLINKER`, or the slice the kernel picks (`x86_64` vs `x86_64h`, because of the Haswell spoof), names a dylinker that isn't on the root.** | yes: `load_dylinker` -> `LOAD_ENOENT` -> `ENOENT`. The only exec-internal route for an existing Mach-O | only if xpcproxy names the same missing path or picks the same slice. If xpcproxy is thin, or its slices agree on `/usr/lib/dyld`, it works. So it can be WindowServer-only. |
+| 2 | **A read failure of WindowServer's own compressed data** (resource fork size, stream vs embedded fork, chunk table, or the code-signature read at exec). | ENOENT is unusual (missing xattr is `ENOATTR`, a short read is `ENOEXEC`); would need an odd mapping in APFS or decmpfs (verify) | no, if file-specific. WindowServer is much bigger than xpcproxy, so a size-dependent path (large fork, many chunks) is a real difference. |
+| 3 | **Launch-constraint or code-signature lookups at exec** (the kernel reading WindowServer's embedded constraints or signature blob; a lookup that returns ENOENT because a trust cache or constraint category is missing). | not normally: constraint failures give `EPERM` or a kill; with `trust_cache_runtime_init` skipped and the AMFI stand-in returning 0, behaviour for a binary with constraints is untested (verify) | maybe: xpcproxy has constraints too, but WindowServer's are likelier to name a trust-cache category the stand-in lacks |
+| 4 | **A helper not named in the plist**, spawned by launchd or xpcproxy for this job (for example because of `MachServices` or the `Interactive` type). | yes, if the helper path is missing | no |
+| 5 | **`POSIXSpawnType` value itself** | no known route | no, not unless all jobs of that type fail |
+| 6 | User lookup, sandbox, page-in, missing decompressor, dyld shared cache, exclaves | ruled out or not applicable: no `UserName` key, no exec hook in the sandbox stand-in, the decompressor works for xpcproxy, exclaves don't exist on x86 | n/a |
+
+Still the one assumption under all of this: that the daemons which run are exec'd through xpcproxy.
+The launchd log line below is what confirms it.
+
+### Read-only checks, in order (for riftsclaude)
+
+Everything here reads the APFS partition backup or an extracted copy. Nothing writes to the stick,
+and nothing needs a read-write mount.
+
+1. **The launchd line.** Search the serial log (or the log file on the backup) for
+   `com.apple.WindowServer`. The line to look for has this shape (exact wording unverified):
+   `launchd: com.apple.WindowServer[...]: posix_spawn(<path>) failed: 2: No such file or directory`
+   Also:
+   - `grep -a xpcproxy` near daemons that did start (does launchd name xpcproxy, or the job path?)
+   - whether the failing path in the line is WindowServer's own binary, `/usr/libexec/xpcproxy`, or
+     something else. That one fact discriminates the table above.
+   - `grep -a -E 'anx loadkext|AMFI|Sandbox|constraint|CODE SIGN'` within a few lines of it.
+2. **`POSIXSpawnType` and `MachServices`.** `plutil -p <extracted plist>`: report the value and the
+   service names.
+3. **Extract both binaries decompressed.**
+   `cargo run -p anathema-media -- extract <backup> /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer --out ws.bin`
+   and the same for `/usr/libexec/xpcproxy --out xpc.bin`. Confirm each size equals the decmpfs
+   header size.
+4. **Slices and dylinker.**
+   - `lipo -info ws.bin xpc.bin`
+   - `otool -arch all -l ws.bin | grep -A2 LC_LOAD_DYLINKER` (and the same for `xpc.bin`)
+   - `otool -arch all -h ws.bin` (cpu subtype per slice)
+   - Then check, with `anathema-media fsls`, that each dylinker path exists on the root and is not a
+     dangling symlink. This settles #1.
+5. **Signature and constraints.** `codesign -dvvv ws.bin` and `codesign -d --entitlements - ws.bin`
+   (works on the extracted file, read-only). Report any launch-constraint or "restricted" flags, and
+   compare with `xpc.bin`. Informs #3.
+6. **decmpfs headers.** From `anathema-media fsls` or a read-only mount of the backup copy:
+   `xattr -px com.apple.decmpfs <file>` (type in bytes 4-7, uncompressed size in 8-15) and the
+   `..namedfork/rsrc` size for WindowServer, xpcproxy, launchd and syslogd. Compare sizes and whether
+   the fork is embedded or stream-backed. Informs #2.
+
+### The two speculative commits on `tools/patchroot2.sh`
+
+`acec94d` (prints the patched WindowServer plist and runs `mkdir -p` on the parent directory of any
+stdout/stderr path) and `d719392` (swaps `dirname` for `${p%/*}` inside it) were written assuming
+ranking 1 of update 3. That hypothesis is refuted, so they **no longer have a motivating hypothesis**.
+Neither was run. The first also writes to the root, which riftsclaude won't do on the stick.
+
+Recommendation: **drop both** (revert, or don't merge them). The plist dump is now redundant: it has
+been read from the stick directly. If a diagnostic is wanted in the helper stage later, add one that
+targets #1 and #2 above instead.
+
+## Update 3: the exec itself (2026-11-28) (ranking superseded by update 4)
 
 New evidence from riftsclaude, read-only on the stick's root:
 
@@ -54,14 +159,14 @@ the question is whether it would also break xpcproxy.
 | decmpfs / resource fork read failing **for this file only** (stream-backed vs embedded fork, chunk count, damaged fork) | unusual: missing xattr is `ENOATTR`, a failed read is usually `EIO` / `ENOTSUP`, a short or empty read is `ENOEXEC`; ENOENT needs an odd mapping in APFS or decmpfs (verify) | no, the failure would be file-specific | open, low-medium |
 | a failed vnode-pager page-in of the compressed file | no: page-in errors come later, as a crash or kill, not a spawn errno | yes if systemic | ruled out |
 | sandbox, AMFI, trust cache, launch constraints | no: these give `EPERM` / `EACCES` or a `CODESIGNING` kill. Also the sandbox stand-in only fills `mpo_policy_syscall` (`ops + 0x3a8`, `tools/loadkexts.c`), so it has no exec hook, and the AMFI stand-in returns 0 for every call (`install_amfi_standin`) | yes for any global effect | ruled out for ENOENT |
-| posix_spawn **file actions** for `StandardOutPath` / `StandardErrorPath` (open fails because the parent directory doesn't exist) | yes, if launchd passes them as spawn file actions rather than opening them itself (verify) | no, the paths are per job | **open**: not reported yet |
-| the spawn targets **a different binary** than WindowServer: a job-specific helper or trampoline, a conclave or other special spawn path that some underscore key left after the `_Conclave` strip still selects, or an `xpcproxy` re-exec | yes, the helper path may not exist on this (Tahoe-era) root | no, ordinary jobs don't use it | **open**: the most direct fit with "exists but ENOENT" |
+| posix_spawn **file actions** for `StandardOutPath` / `StandardErrorPath` (open fails because the parent directory doesn't exist) | yes, if launchd passes them as spawn file actions rather than opening them itself (verify) | no, the paths are per job | **refuted** by update 4: the plist has no `StandardOutPath` / `StandardErrorPath` |
+| the spawn targets **a different binary** than WindowServer: a job-specific helper or trampoline, a conclave or other special spawn path that some underscore key left after the `_Conclave` strip still selects, or an `xpcproxy` re-exec | yes, the helper path may not exist on this (Tahoe-era) root | no, ordinary jobs don't use it | **refuted** by update 4 as far as the plist goes (4 keys, no leftover `_` key, nothing that selects a helper); a spawn-time helper that is not in the plist is still unexcluded (verify) |
 | `UserName` / `GroupName` lookup failing (for example `_windowserver` missing) | not normally: launchd reports a user-lookup error, not a spawn errno (verify) | no | low |
 
 ### Re-ranking (replaces update 2's list)
 
-1. **The spawn targets something other than WindowServer's binary, or carries a job-specific path**
-   (most likely; verify).
+1. **REFUTED by update 4.** ~~The spawn targets something other than WindowServer's binary, or carries a job-specific path~~
+   (was: most likely; verify).
    - This could be a helper or special spawn path selected by leftover keys after the `_Conclave`
      strip, or a stdout/stderr file action into a missing directory.
    - It fits every fact: the binary exists, the shared mechanisms are proven by xpcproxy, and ENOENT
