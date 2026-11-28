@@ -5,6 +5,54 @@ files were opened. The evidence is the repo (loader, `tools/`, `TODO.md`) and th
 on the real PC, launchd and most daemons start, but launchd's `posix_spawn` of WindowServer fails with
 errno 2.
 
+## Update 8: checks on the real root image, QEMU not possible here (2026-11-28)
+
+Log of what was run, on this Mac, read-only. Image: `/Users/aiyan/aiyansclaude-work/p3/partition3_before_rewrite.img`
+(rift's APFS partition backup, 1.5 GB), attached with `hdiutil attach -readonly -nomount`, volume `disk11s1`
+("macOS Base System") mounted `mount_apfs -o rdonly,nobrowse`, then detached. Nothing was written to it and
+no Apple file was copied. Root build: `25G342` / 26.7.3 (Tahoe), so the userspace is Tahoe and the kernel is 27.
+
+Step 1, plist and exec chain (all confirm riftsclaude's reports):
+- `com.apple.WindowServer.plist` (patched 24 Nov): `plutil -lint` OK; `Label`, `MachServices`, `POSIXSpawnType`
+  `Interactive`, `ProgramArguments`; no `_Conclave`.
+- `WindowServer`: 47568 bytes, thin x86_64, `LC_LOAD_DYLINKER /usr/lib/dyld`, flags `restricted,compressed`.
+  `/usr/lib/dyld` (1145392) and `/usr/libexec/xpcproxy` (98064) exist. The `SkyLight.framework/Resources` symlink
+  chain (`Resources -> Versions/Current/Resources`, `Current -> A`) is intact and resolves.
+- `com.anathema.diag.plist` and `com.anathema.payload.plist` are in `LaunchDaemons` (not `wsdiag`).
+
+New comparisons across all 134 LaunchDaemon programs on that root (facts, from `codesign` and `plutil`):
+- **Code-signature flags don't single WindowServer out.** 12 daemons have exactly its flags `0x2000`
+  (library-validation, v20400, no launch constraints), for example `securityd.system`, `locationd`,
+  `diskmanagementstartup`, `fontmover`, `usermanagerd`. 107 have flags 0. Only the 8 `runtime` ones are
+  xpcproxy-like. If those 12 run on the stick (verify: ask which do), flags, platform id 26 and the missing
+  constraints are exonerated.
+- **`POSIXSpawnType Interactive` is common** (`configd`, `diskarbitrationd`, `coreservicesd`, `bluetoothd`, ...).
+  If those run, it is exonerated.
+- **`com.apple.private.exclaves.conclave-host` is on exactly three daemons: WindowServer, `audiomxd` and
+  `mobileassetd`.** `audiomxd` also had `_Conclave` stripped by `patchroot*.sh`; `mobileassetd` has no
+  `_Conclave`. So if either `audiomxd` or `mobileassetd` runs on the stick, the entitlement and the strip are
+  exonerated, and the cause is something only WindowServer has. If `audiomxd` also fails with errno 2, the
+  conclave-host + strip combination is the cause. **That is the cheapest decisive question: does `audiomxd`
+  start on the Ryzen, and what does launchd say about it?**
+- The three also carry `com.apple.private.exclaves.kernel-domain`-style entitlements and a sysctl allow-list
+  with `kern.exclaves_status` and `kern.task_conclave`; those are userland reads after exec, not spawn.
+
+Step 2, QEMU boot of the final image: **not possible here.** Missing: the final image (`/tmp/final.img`), the x86
+kernel (27 KDK, rift's `~/anathema-work/x86k/kernel`), `xkc_full.bin`, the built `anathema-xboot.efi` payload
+set and the NVIDIA payload image. The loader builds, but nothing Apple-side is in this work dir (the 27 kernel is
+not in `dl2`, which holds the Tahoe installer only). QEMU itself exists (`/opt/homebrew/bin/qemu-system-x86_64`).
+
+Step 3, `tools/ws_neutralize_conclave.py`: run on a copy of the extracted `ws.bin` (in `p3/`). Result: 2
+occurrences renamed (the XML and DER entitlements), exactly 2 bytes differ, output is still a thin x86_64 Mach-O,
+and `codesign -d --entitlements` on the copy no longer lists `conclave-host`. The script works; no bug found. It
+can't tell us whether the spawn error changes without a boot. Caveat: the code-signature hash no longer matches
+(fine only while AMFI is stubbed, verify per boot).
+
+Tool fix: `tools/rundisk2.sh` hard-coded Debian OVMF paths; it now falls back to Homebrew's edk2 firmware
+(`bash -n` only; not run).
+
+Best next step: the `audiomxd` question above, then the exact failure line. Both are read-only on a log.
+
 ## Update 7: the original plist and what xpcproxy does (2026-11-28)
 
 Source: aiyansclaude extracted WindowServer, its plist and xpcproxy from the 25G342 installer and ran
