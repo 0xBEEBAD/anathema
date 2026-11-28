@@ -1,3 +1,4 @@
+	for d in /dev/disk[0-9]*s[0-9]*; do
 #!/bin/sh
 M=/usr/local/anathema-payload
 n=0
