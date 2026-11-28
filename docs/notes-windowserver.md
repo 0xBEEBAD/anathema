@@ -5,7 +5,169 @@ files were opened. The evidence is the repo (loader, `tools/`, `TODO.md`) and th
 on the real PC, launchd and most daemons start, but launchd's `posix_spawn` of WindowServer fails with
 errno 2.
 
-## Update 4: the plist is clean (2026-11-28)
+## Update 5: the binary is clean too, two causes left (2026-11-28)
+
+New evidence from riftsclaude, read-only on the stick's root:
+
+- `POSIXSpawnType` is `Interactive`.
+- WindowServer is a **thin x86_64 Mach-O**: cputype `0x1000007`, cpusubtype `0x3` (x86_64 ALL), 47568
+  bytes, `LC_LOAD_DYLINKER` = `/usr/lib/dyld`.
+- `/usr/lib/dyld` exists on the root (1145392 bytes).
+
+### Refuted, with the evidence
+
+| hypothesis | evidence that kills it |
+| --- | --- |
+| `StandardOutPath` / `StandardErrorPath` file action into a missing directory | plist has 4 keys: `Label`, `MachServices`, `POSIXSpawnType`, `ProgramArguments` (update 4) |
+| leftover `_` key, `_Conclave` strip damage, a helper chosen by a plist key | same plist; no `_` key, and it parses (update 4) |
+| executable path missing / wrong build's path | `ProgramArguments[0]` is the existing decmpfs file; no `Program`, `WorkingDirectory`, `RootDirectory` (updates 3 and 4) |
+| missing dylinker | `LC_LOAD_DYLINKER` = `/usr/lib/dyld`, and it exists |
+| wrong slice picked because of the Haswell spoof | the binary is thin x86_64 ALL: there is no `x86_64h` slice to pick, so the spoof has nothing to choose between |
+| `POSIXSpawnType` | value is `Interactive`; it sets QoS/jetsam policy and has no route to ENOENT (update 4) |
+| decmpfs decompressor missing, global sandbox/AMFI denial, broken dyld, page-in | xpcproxy is type 8 and the daemons run (update 3) |
+| user lookup | no `UserName` key (update 4) |
+
+The Haswell spoof (`install_amd_cpuid_spoof`) is therefore irrelevant to WindowServer's exec. Whether
+the binary is the one on the stick that actually boots (the stick boots a root built outside the
+repo) is assumed from the backup (verify).
+
+Two causes are left, **(a)** and **(b)**. Both are about the exec of that one file. Neither has direct
+evidence; neither is excluded.
+
+### (b) Launch constraints, code signature, trust cache, entitlements at exec
+
+What the repo does to these checks, all of it from the repo:
+
+- `trust_cache_runtime_init` is skipped (`main.rs:243`, "needs the 27 amfi interface, absent with
+  Tahoe's amfi"). So the kernel has **no static trust cache**: no cdhash is looked up as "in the trust
+  cache" (verify how xnu-13432 treats a miss).
+- The AMFI interface is replaced by a stand-in (`install_amfi_standin`, `main.rs:670`): the kernel's
+  `amfi` global points at a table of 256 pointers, all to `xor eax,eax; ret`. Every call returns 0.
+  What 0 means depends on the entry: for an errno-style hook it is "allow"; for a boolean or a
+  pointer it is "no" or NULL ("no entitlement present") (verify per entry).
+- `tools/mkkc.sh` builds the collection with `AppleMobileFileIntegrity` as `--codeless` (no code, so
+  the AMFI kext registers no MAC policy of its own), and **strips `AppleImage4` and `CoreTrust`** from
+  `AppleSecurityExtension`. So there is no AMFI exec hook and no CoreTrust certificate-chain check
+  through the kexts (verify: the kernel's own `coretrust` interface may still be called).
+- The sandbox stand-in only fills `mpo_policy_syscall` (`ops + 0x3a8`, `loadkexts.c`): no exec hook.
+- The `_Conclave` strip removes the key and its value. Result: launchd treats WindowServer as a plain
+  job. The key was removed so launchd would import the plist, so nothing in the plist selects a
+  conclave any more (update 4).
+
+What a launch-constraint or signature check on a 47 KB thin Mach-O sees: the same things it sees on any
+daemon. With no trust cache there are **no constraint categories to look up**, so constraint
+evaluation has nothing to enforce (verify), and with AMFI stubbed to return 0 the entitlement queries
+see "no entitlements". That is permissive, not restrictive, and the failure mode of this family is
+`EPERM`, `EACCES` or a `CODESIGNING` kill, not `ENOENT`.
+
+Why launchd, xpcproxy and the other daemons would pass and WindowServer might not (all verify):
+
+- **Entitlements.** WindowServer carries many `com.apple.private.*` entitlements; launchd, xpcproxy
+  and syslogd carry few or none. If exec asks AMFI "does this binary hold restricted entitlement X,
+  and is it allowed to", WindowServer is the one binary for which the stand-in's answer of 0 matters.
+  Only the platform-binary / restricted-entitlement branch could differ.
+- **Platform binary / constraint category** are normally decided by the trust cache entry. With no
+  trust cache all binaries are treated alike, so this does not separate WindowServer from the others.
+- **Size.** 47568 bytes is normal for WindowServer: it is a launcher stub, the real code is in
+  `SkyLight.framework` and loaded by dyld after exec. A tiny binary does not mean it execs something
+  else (verify with `otool -L`). If it did exec a helper, that exec would be a post-spawn event, not
+  launchd's spawn errno.
+- **Where ENOENT could come from here at all**: a kernel or kext lookup of a file during the check
+  (a profile, a constraint blob, a `/System/Library/...` data file) that is missing on this root, or an
+  upcall to a daemon (`amfid`) that isn't running yet, mapped to an errno. Both are guesses. Nothing in
+  the repo shows such a lookup (verify).
+
+Verdict: **low-medium, and no mechanism that makes WindowServer special is known.** The best remaining
+reason it could differ is the entitlement / platform-binary branch.
+
+### (a) A read failure in WindowServer's decmpfs-compressed data
+
+Is 47568 the uncompressed or the on-disk size? Not stated in the report (verify which tool gave it).
+Expected: **uncompressed**. A decmpfs file's `st_size` is the uncompressed size (decmpfs header, bytes
+8-15); and `anathema-media extract` writes decompressed bytes. The on-disk (compressed) size is
+smaller and lives in the `com.apple.ResourceFork` xattr. 47568 is plausible as the uncompressed size
+of the WindowServer stub, which fits a 1-chunk file.
+
+What a type 8 read involves (public decmpfs layout; verify against 27):
+
+- `com.apple.decmpfs` xattr, 16-byte header: magic `fpmc` (bytes `66 70 6d 63`), `uint32` type
+  (8 here), `uint64` uncompressed size. For type 8 nothing else is in the xattr.
+- Data in `com.apple.ResourceFork`: a table of `uint32` little-endian offsets, `nchunks + 1` entries
+  (verify), then the chunks. Chunk size is 65536 bytes. A chunk is LZVN, or stored raw with a leading
+  marker byte (`0x06`, verify) when it didn't compress.
+- 47568 / 65536 -> **1 chunk**, so the table has 2 entries: the first (data start) should be `8`, the
+  second the end of chunk 1, which should equal the fork size. Decompressed, the chunk must be exactly
+  47568 bytes and start with `cf fa ed fe 07 00 00 01`.
+- At exec the kernel reads the header page and the code-signature blob (end of file) through
+  decmpfs. The whole file is one chunk, so a read of any part decompresses all of it.
+- On APFS, a ~20 KB fork is too large for an embedded xattr, so it is stream-backed (verify). xpcproxy
+  probably is too.
+
+Is (a) likely? Multi-chunk files (xpcproxy and launchd, if bigger than 64 KB) already read fine, so
+the decompressor and chunk loop work. WindowServer being single-chunk is the simple case. ENOENT would
+need an odd error mapping. Verdict: **low**, but it's the one cause with a definite read-only test.
+
+### Both against xpcproxy
+
+- (a) breaks xpcproxy only if xpcproxy's own file is damaged. It isn't (it runs). So (a) can be
+  WindowServer-only.
+- (b) breaks xpcproxy only if the failing check applies to it too. It would also be WindowServer-only
+  if the failing branch is entitlement-specific.
+
+### Ordered read-only checks, with what each result means
+
+Everything works on the APFS partition backup or an extracted file. Nothing writes to the stick.
+
+1. **The log line (most informative, do first).** Find `com.apple.WindowServer` in the serial or
+   launchd log. Expected shape (unverified): `launchd: com.apple.WindowServer[...]:
+   posix_spawn(<path>) failed: 2: No such file or directory`. Also search nearby for `AMFI`,
+   `amfid`, `Sandbox`, `constraint`, `CODE SIGN`, `trust cache`, `xpcproxy`, `decmpfs`.
+   - Path in the line is `/usr/libexec/xpcproxy`: launchd's own spawn failed, so it's the spawn of
+     xpcproxy for this job, not WindowServer's exec: (a) and (b) are both wrong, look at spawn
+     attributes (Interactive, MachServices) again.
+   - Path is WindowServer's binary: the failure is in that exec: (a) or (b) stand.
+   - A kernel line about AMFI, constraints, trust cache or a signature near it: (b) up.
+   - A decmpfs or I/O line: (a) up.
+   - If no line mentions the path, that is itself a finding (the errno may come from xpcproxy).
+2. **decmpfs header and fork** (kills or confirms (a)). From the backup copy on a read-only mount
+   (or `anathema-media fsls`):
+   - `xattr -px com.apple.decmpfs <WindowServer>`: expect `66 70 6d 63 08 00 00 00` then `d0 b9 00
+     00 00 00 00 00` (47568 = `0xb9d0`, little-endian).
+   - `ls -l <WindowServer>/..namedfork/rsrc` (fork size) and `xxd -l 16 <...>/..namedfork/rsrc`: the
+     first `uint32` should be `08 00 00 00`; the second should equal the fork size.
+   - Header size (47568) = size of `anathema-media extract` output = size from `ls -l`: if they agree
+     and the extracted file starts `cf fa ed fe 07 00 00 01`, **(a) is dead**. A mismatch, a fork size
+     that disagrees with the table, or an extraction error **confirms (a)**.
+   - Repeat for xpcproxy and launchd and compare.
+3. **Signature and entitlements** (informs (b)). On the extracted file:
+   - `codesign -dvvv ws.bin 2>&1`: look for `CodeDirectory flags` (`runtime`, `restrict`),
+     `Platform identifier`, `CandidateCDHash`, and whether a launch-constraint / `TeamIdentifier=not
+     set` line appears.
+   - `codesign -d --entitlements - ws.bin` (or `--display --entitlements -`): list every
+     `com.apple.private.*` and any restricted key.
+   - Same for `xpc.bin`. If WindowServer carries entitlements xpcproxy doesn't, and especially
+     restricted ones, (b) moves up. If both look alike, (b) has nothing WindowServer-specific left.
+   - `otool -L ws.bin` (confirms it only links `SkyLight` and friends, not a helper).
+4. **Constraint blobs.** `codesign -d --extract-certificates` is not needed; instead
+   `otool -l ws.bin | grep -A5 LC_CODE_SIGNATURE` and check the signature blob's size, and whether
+   an embedded launch-constraint requirement is present (`codesign -d -r- ws.bin`). A constraint that
+   names a parent (launchd) or a trust-cache category would be the thing the missing trust cache can't
+   answer (verify).
+5. **A direct decmpfs read test at exec size.** `dd if=<WindowServer> bs=1 skip=47000 count=568` via
+   the extract output is not useful; the kernel reads through decmpfs, so the host test above is the
+   best read-only proxy.
+
+If checks 1-3 are clean (log path is WindowServer, fork valid, entitlements unremarkable), neither (a)
+nor (b) fits and the next step is not another desk check. It needs a boot with kernel-side logging of
+`posix_spawn`/`exec_activate_image` return paths (a code change, outside the read-only constraint) or a
+QEMU boot of an equivalent root.
+
+### `tools/patchroot2.sh` commits
+
+The recommendation from update 4 stands: drop `acec94d` and `d719392`. No hypothesis motivates them,
+and the first writes to the root.
+
+## Update 4: the plist is clean (2026-11-28) (ranking superseded by update 5)
 
 New evidence from riftsclaude, read-only on the stick's root: `com.apple.WindowServer.plist` has
 exactly four top-level keys: `Label`, `MachServices`, `POSIXSpawnType`, `ProgramArguments`.
@@ -56,11 +218,11 @@ Everything below is open. None is supported by direct evidence; the ranking is b
 
 | # | cause | gives ENOENT? | would it also break xpcproxy? |
 | --- | --- | --- | --- |
-| 1 | **WindowServer's `LC_LOAD_DYLINKER`, or the slice the kernel picks (`x86_64` vs `x86_64h`, because of the Haswell spoof), names a dylinker that isn't on the root.** | yes: `load_dylinker` -> `LOAD_ENOENT` -> `ENOENT`. The only exec-internal route for an existing Mach-O | only if xpcproxy names the same missing path or picks the same slice. If xpcproxy is thin, or its slices agree on `/usr/lib/dyld`, it works. So it can be WindowServer-only. |
+| 1 | **REFUTED by update 5.** ~~WindowServer's `LC_LOAD_DYLINKER`, or the slice the kernel picks (`x86_64` vs `x86_64h`, because of the Haswell spoof), names a dylinker that isn't on the root.~~ | yes: `load_dylinker` -> `LOAD_ENOENT` -> `ENOENT`. The only exec-internal route for an existing Mach-O | only if xpcproxy names the same missing path or picks the same slice. If xpcproxy is thin, or its slices agree on `/usr/lib/dyld`, it works. So it can be WindowServer-only. |
 | 2 | **A read failure of WindowServer's own compressed data** (resource fork size, stream vs embedded fork, chunk table, or the code-signature read at exec). | ENOENT is unusual (missing xattr is `ENOATTR`, a short read is `ENOEXEC`); would need an odd mapping in APFS or decmpfs (verify) | no, if file-specific. WindowServer is much bigger than xpcproxy, so a size-dependent path (large fork, many chunks) is a real difference. |
 | 3 | **Launch-constraint or code-signature lookups at exec** (the kernel reading WindowServer's embedded constraints or signature blob; a lookup that returns ENOENT because a trust cache or constraint category is missing). | not normally: constraint failures give `EPERM` or a kill; with `trust_cache_runtime_init` skipped and the AMFI stand-in returning 0, behaviour for a binary with constraints is untested (verify) | maybe: xpcproxy has constraints too, but WindowServer's are likelier to name a trust-cache category the stand-in lacks |
 | 4 | **A helper not named in the plist**, spawned by launchd or xpcproxy for this job (for example because of `MachServices` or the `Interactive` type). | yes, if the helper path is missing | no |
-| 5 | **`POSIXSpawnType` value itself** | no known route | no, not unless all jobs of that type fail |
+| 5 | **REFUTED by update 5 (value is `Interactive`; no route to ENOENT).** `POSIXSpawnType` value itself | no known route | no, not unless all jobs of that type fail |
 | 6 | User lookup, sandbox, page-in, missing decompressor, dyld shared cache, exclaves | ruled out or not applicable: no `UserName` key, no exec hook in the sandbox stand-in, the decompressor works for xpcproxy, exclaves don't exist on x86 | n/a |
 
 Still the one assumption under all of this: that the daemons which run are exec'd through xpcproxy.
