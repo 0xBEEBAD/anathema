@@ -65,11 +65,6 @@ if [ -d $R/usr/bin ]; then
 		/bin/cp /usr/local/bin/com.anathema.wsdiag.plist $R/System/Library/LaunchDaemons/com.anathema.wsdiag.plist
 		/bin/chmod 644 $R/System/Library/LaunchDaemons/com.anathema.wsdiag.plist
 		echo "patcher2: wsdiag installed"
-		# optional untested experiment copy for wsdiag T5
-		if [ -f /usr/local/bin/ws_noconclave ]; then
-			/bin/cp /usr/local/bin/ws_noconclave $R/usr/local/bin/ws_noconclave
-			/bin/chmod 755 $R/usr/local/bin/ws_noconclave
-		fi
 	fi
 	echo "patcher2: recovery root patched"
 else

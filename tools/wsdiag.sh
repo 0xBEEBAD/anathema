@@ -75,36 +75,6 @@ $L print system/com.anathema.wsdiag.t3 2>&1 | /usr/bin/grep -E 'state|last exit|
 /usr/bin/head -3 /tmp/wsdiag.t3 2>&1
 $L remove com.anathema.wsdiag.t3 2>&1 | /usr/bin/head -1
 
-# T3b: the same job as the real plist (Interactive spawn type, no MachServices), original binary
-echo "wsdiag: T3b launchd job with POSIXSpawnType Interactive"
-/bin/cat > /tmp/wsdiag3b.plist <<PL
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>Label</key><string>com.anathema.wsdiag.t3b</string>
-<key>ProgramArguments</key><array><string>$WS</string><string>-daemon</string></array>
-<key>POSIXSpawnType</key><string>Interactive</string>
-<key>RunAtLoad</key><true/>
-</dict></plist>
-PL
-$L load /tmp/wsdiag3b.plist 2>&1 | /usr/bin/head -3
-/bin/sleep 10
-$L print system/com.anathema.wsdiag.t3b 2>&1 | /usr/bin/grep -E 'state|last exit|errno|pid' | /usr/bin/head -6
-$L remove com.anathema.wsdiag.t3b 2>&1 | /usr/bin/head -1
-
-# T5: UNTESTED experiment. /usr/local/bin/ws_noconclave is an optional copy of WindowServer re-signed ad hoc
-# without com.apple.private.exclaves.conclave-host (see docs/notes-windowserver.md, update 6). Same job as T3b.
-if [ -x /usr/local/bin/ws_noconclave ]; then
-	echo "wsdiag: T5 launchd job, Interactive, copy without the conclave-host entitlement"
-	/usr/bin/sed -e 's|com.anathema.wsdiag.t3b|com.anathema.wsdiag.t5|' -e "s|$WS|/usr/local/bin/ws_noconclave|" /tmp/wsdiag3b.plist > /tmp/wsdiag5.plist
-	$L load /tmp/wsdiag5.plist 2>&1 | /usr/bin/head -3
-	/bin/sleep 10
-	$L print system/com.anathema.wsdiag.t5 2>&1 | /usr/bin/grep -E 'state|last exit|errno|pid' | /usr/bin/head -6
-	$L remove com.anathema.wsdiag.t5 2>&1 | /usr/bin/head -1
-else
-	echo "wsdiag: T5 skipped (no /usr/local/bin/ws_noconclave)"
-fi
-
 # T4: kickstart the real job again (timing check; tools/startws.sh does this after 45 s)
 echo "wsdiag: T4 kickstart the real job"
 $L kickstart -k system/com.apple.WindowServer 2>&1 | /usr/bin/head -3

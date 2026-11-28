@@ -14,7 +14,7 @@ macOS libcompression, then running `codesign` on them):
 | --- | --- | --- |
 | decompressed | clean, 47568 bytes, thin x86_64 | clean, 98064 bytes |
 | CodeDirectory flags | `0x2000` (library validation) | `0x10000` (runtime) |
-| platform identifier | 26 | (same family, verify) |
+| platform identifier | 26 | not reported |
 | launch constraints | **none** | "Has Self Launch Constraints" |
 | entitlements | 55, including `com.apple.private.exclaves.conclave-host`, `com.apple.private.gpuwrangler`, `com.apple.private.iokit.displayservice` | 7, including `com.apple.private.exclaves.conclave-spawn`, `com.apple.private.spawn-driver`, `com.apple.private.spawn-subsystem-root` |
 | signer / DR | macOS Software Signing; `identifier com.apple.WindowServer and anchor apple` | |
@@ -47,12 +47,19 @@ macOS libcompression, then running `codesign` on them):
 
 ### Can this make `posix_spawn` return ENOENT? Ranked (all unverified)
 
-1. **A userland conclave lookup keyed on the target's entitlement, not on the plist key** (launchd or
-   xpcproxy sees `conclave-host` in WindowServer's signature and tries to resolve or attach a conclave
-   or its manifest/resource, which doesn't exist on this root or kernel, and the failure surfaces as
-   the spawn's errno 2). It fits every fact: the file exists and decompresses, there are no
-   constraints, xpcproxy works, and only WindowServer carries `conclave-host`. No evidence for or
-   against it yet. (verify)
+0. **Control: real Intel Macs.** The stick's root is an x86_64-only Apple build and WindowServer is thin x86_64,
+   with its plist shipping `_Conclave` and the binary carrying `conclave-host`. Real Intel Macs
+   presumably run this same WindowServer without trouble (inferred; verify). So **the entitlement alone
+   cannot produce ENOENT**. Whatever fails is an interaction: either the `_Conclave` strip puts a
+   `conclave-host` binary on a launchd/xpcproxy path real Intel Macs never take, or conclave handling
+   depends on something this boot lacks (a trust cache, amfid, or a kernel matching the userspace:
+   Tahoe launchd and xpcproxy on a 27 kernel).
+1. **A userland conclave step keyed on the target's entitlement, or on the missing `_Conclave` key**
+   (launchd or xpcproxy sees `conclave-host` in WindowServer's signature, or finds the key absent, and
+   tries to resolve or attach a conclave, a trust-cache entry or a manifest that doesn't exist here, and
+   the failure surfaces as the spawn's errno 2). It fits every fact: the file exists and decompresses,
+   there are no constraints, xpcproxy works, and only WindowServer carries `conclave-host`. No evidence
+   yet. (verify)
 2. **The kernel exec/spawn path**, with `conclave-host` seen at exec. On x86_64 the conclave code is
    compiled out (verify), which makes ENOENT from here unlikely. If the Intel build still ships stubs, they
    return `KERN_NOT_SUPPORTED`/`ENOTSUP`/`ENOSYS`-style errors, not ENOENT (verify). The repo patches
@@ -68,8 +75,9 @@ macOS libcompression, then running `codesign` on them):
 
 ### Read-only checks (riftsclaude)
 
-1. The launchd line when `_Conclave` was still present: the rejection message. It names the check. Rift
-   saw it before the strip; ask for the exact text (`grep -a -i conclave` in any old serial log).
+1. **Do this first.** The launchd line from when `_Conclave` was still present: the rejection message. It names
+   the check launchd runs for conclave jobs. Rift saw it before the strip; ask for the exact text
+   (`grep -a -i conclave` in any old serial log).
 2. The exact failing spawn line, and whether it names xpcproxy's or launchd's `posix_spawn`
    (`launchd:` vs `xpcproxy[pid]:`). Search the same log for `conclave`, `exclave`, `manifest`.
 3. `codesign -d --entitlements :- <ws.bin>` in full, and `strings -a <ws.bin> | grep -i -E 'conclave|exclave'`.
@@ -79,25 +87,28 @@ macOS libcompression, then running `codesign` on them):
 5. `strings -a` on `/usr/libexec/xpcproxy` and launchd for `conclave`: a path or resource name listed
    there is the thing a lookup could miss.
 
-### Experiments (UNTESTED, for rift's next rebuild)
+### Experiments (PROPOSED, UNTESTED, NOT in the tree)
 
-- **E1: wsdiag T1/T2/T3/T3b/T4** (already in the tree). T1 (direct exec from `sh`) is the discriminator:
-  if the binary runs there, the kernel exec path is fine and the failure is the launchd/xpcproxy spawn,
-  i.e. hypothesis 1. T3b is the plain job with `POSIXSpawnType Interactive`.
-- **E2: T5, a copy without the `conclave-host` entitlement** (new, optional, untested). On the Mac:
+- **E1: wsdiag T1/T2/T3/T4** (in the tree, `tools/wsdiag.sh`). T1 (direct exec from `sh`) is the
+  discriminator: if the binary runs there, the kernel exec path is fine and the failure is the
+  launchd/xpcproxy spawn. A proposed **T3b** (not in the tree) is T3 plus `POSIXSpawnType Interactive`,
+  original binary.
+- **E2: re-signed copies, proposed T5** (not in the tree; would need a new `wsdiag.sh` hunk and a
+  `patchroot2.sh` copy line). On the Mac, from the extracted `ws.bin`:
   ```
   codesign -d --entitlements :- ws.bin > ents.plist
-  plutil -remove 'com.apple.private.exclaves.conclave-host' ents.plist   # key path may need quoting (verify)
-  cp ws.bin ws_noconclave && codesign -f -s - --entitlements ents.plist ws_noconclave
+  cp ents.plist ents_no.plist
+  /usr/libexec/PlistBuddy -c 'Delete :com.apple.private.exclaves.conclave-host' ents_no.plist
+  cp ws.bin ws_resigned   && codesign -f -s - --entitlements ents.plist    ws_resigned     # control
+  cp ws.bin ws_noconclave && codesign -f -s - --entitlements ents_no.plist ws_noconclave   # test
   ```
-  Put `ws_noconclave` in the helper root's `/usr/local/bin` next to `wsdiag.sh`; `patchroot2.sh` copies
-  it and `wsdiag.sh` runs it as a launchd job with the same attributes as T3b. Reading it: T3b fails
-  with errno 2 and T5 runs = the `conclave-host` entitlement (hypothesis 1) is the trigger, and the
-  eventual fix is a launchd/xpcproxy-side bypass or a re-signed WindowServer. Both fail = it isn't the
-  entitlement. Caveats: an ad hoc signature drops the platform identifier and the Apple signature, so a
-  pass or fail is not purely about the entitlement (verify what AMFI does without trust cache).
+  (`plutil -remove` splits keypaths on dots, so use PlistBuddy.) Run both as launchd jobs with the T3b
+  attributes. Reading: `ws_resigned` fails and `ws_noconclave` runs = the entitlement is the trigger.
+  Both fail = it isn't the entitlement, or ad hoc signing broke something else. Both run = the dropped
+  Apple signature / platform identifier mattered, not the entitlement. Given the Intel-Mac control,
+  expect this to be uninformative unless check 1 points at the entitlement.
 - **Restoring `_Conclave`** is not proposed: it reverts to the earlier launchd rejection and teaches
-  nothing new beyond check 1 above.
+  nothing beyond check 1.
 
 ## wsdiag: a boot-time bisect (2026-11-28)
 
