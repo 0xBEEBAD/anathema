@@ -51,7 +51,23 @@ So the exact wording of the line settles it: **`posix_spawn(<WindowServer path>)
 is reachable and executable for xpcproxy, and the ENOENT comes from inside the kernel's `posix_spawn`
 (spawn attributes, file actions, exec). **`access(... X_OK) failed with errno 2`** would mean a path
 problem after all. (verify against the actual line; the report so far says "launchd's posix_spawn", which could be either.)
-Also: if the line comes from `launchd:` and not `xpcproxy[pid]:`, then xpcproxy never ran for this job.
+
+How the line reaches the log (disassembly, `0x1000042e8`, inferred): every xpcproxy failure branch calls one
+reporter that builds an XPC dictionary `{self: true, code, subcode, line, setup-event, string}` and sends it, so
+launchd prints it. The code mapping by branch, from the call sites:
+
+| branch | `code` | `subcode` | `string` |
+| --- | --- | --- | --- |
+| generic spawn failure | the errno (2) | 0 | `posix_spawn(<path>)` |
+| `access(X_OK)` failed | `0x6f` | the errno | `access(<path>, X_OK) failed with errno N - ...` |
+| `EBADARCH` | `0x6f` | `0x56` | `posix_spawn(<path>) EBADARCH` |
+| trusted-spawn verify failed | `0xa1` | launchd's error | `Unable to verify trusted spawn(...)` |
+
+So the process prefix (`launchd:` vs `xpcproxy[pid]:`) does **not** say whether xpcproxy ran; the string and
+the code do. The report so far, "posix_spawn errno 2", fits the **generic branch** (code 2): the kernel's
+`posix_spawn(SETEXEC)` returned ENOENT for a file xpcproxy could `access(X_OK)` (inferred; confirm with the
+exact line). Strings to grep for: `posix_spawn(`, `access(`, `Unable to verify trusted spawn`, and the codes `0x6f` / `0xa1`
+(or 111 / 161 in decimal).
 
 ### What the kernel spawn sees from xpcproxy (candidates for an ENOENT inside the kernel)
 
@@ -90,7 +106,11 @@ hook from update 5 (needs addresses from rift's kernel).
    and who printed it. Zero cost, decides 1 vs 3.
 2. `wsdiag` T1 (direct exec from `sh`): if it runs, the kernel exec of the file is fine and the cause is one of the
    spawn attributes. T3b/T5 are then the way to bisect them (they remain proposed, see update 6).
-3. Kernel exec-path hook: needs addresses from rift's kernel; nothing to build until then.
+3. Kernel exec-path hook (a logging hook on the return values, not a neutralizing patch): needs addresses from the
+   27 kernel (the KDK `rift` already uses, `kdk2`/`kdk3` in `mkkc.sh`; check `pin.rs` that `KDK_27` is the booted one). Ask rift to
+   run `nm` on it for `posix_spawn`, `exec_activate_image`, `exec_mach_imgact`, `load_machfile`, `load_dylinker` and any
+   `exclave`/`conclave` symbol, and send addresses plus the first 16 bytes. The exclave/conclave symbols also answer whether
+   x86_64 has that code at all. The local `dl2` holds only the Tahoe (25G342) installer, not the 27 kernel, so its addresses don't apply.
 4. Get launchd's x86_64 slice from the same installer and run `strings -a | grep -i -E 'conclave|trusted spawn|0x3f4'`: it
    shows what launchd derives from `_Conclave` and which errors it can send back (facts only).
 
