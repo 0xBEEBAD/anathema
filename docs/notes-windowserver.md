@@ -34,8 +34,9 @@ New comparisons across all 134 LaunchDaemon programs on that root (facts, from `
   exonerated, and the cause is something only WindowServer has. If `audiomxd` also fails with errno 2, the
   conclave-host + strip combination is the cause. **That is the cheapest decisive question: does `audiomxd`
   start on the Ryzen, and what does launchd say about it?**
-- The three also carry `com.apple.private.exclaves.kernel-domain`-style entitlements and a sysctl allow-list
-  with `kern.exclaves_status` and `kern.task_conclave`; those are userland reads after exec, not spawn.
+- WindowServer and `audiomxd` both list sysctl names `kern.exclaves_status` and `kern.task_conclave` in their
+  entitlements (`audiomxd` also has `exclaves.kernel-domain`, WindowServer `exclaves.indicator_min_on_time`); those
+  are userland reads after exec, not spawn (verify).
 
 Step 2, QEMU boot of the final image: **not possible here.** Missing: the final image (`/tmp/final.img`), the x86
 kernel (27 KDK, rift's `~/anathema-work/x86k/kernel`), `xkc_full.bin`, the built `anathema-xboot.efi` payload
