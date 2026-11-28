@@ -5,7 +5,96 @@ files were opened. The evidence is the repo (loader, `tools/`, `TODO.md`) and th
 on the real PC, launchd and most daemons start, but launchd's `posix_spawn` of WindowServer fails with
 errno 2.
 
-## Update 6: decmpfs and launch constraints are dead; exclaves/conclave is the lead (2026-11-28)
+## Update 7: the original plist and what xpcproxy does (2026-11-28)
+
+Source: aiyansclaude extracted WindowServer, its plist and xpcproxy from the 25G342 installer and ran
+`codesign`, `plutil`, `strings`, `otool` on them. Facts only; the files stay on that Mac. Everything below
+is about the Tahoe (25G342) xpcproxy x86_64 slice. The stick runs this userspace on a 27 kernel.
+
+### The original plist
+
+`_Conclave` = `com.apple.backboardd.conclave` (a one-line string, so the `sed '/_Conclave/{N;d;}'` strip removes
+exactly the key and its value and nothing else). Other top-level keys: `Label`, `MachServices`,
+`POSIXSpawnType` (`Interactive`), `ProgramArguments` (`.../Resources/WindowServer`, `-daemon`). That is the
+4-key plist riftsclaude read from the stick, so **the strip did exactly what it was meant to and nothing
+more**. `MachServices` has 10 names; one entry carries a nested `_ExperimentalNonLaunching = true`
+(`com.apple.backboard.hid-services.xpc`). That is a nested key present in the real plist and is not a leftover
+of the strip.
+
+### xpcproxy's "trusted spawn" step is attribute-driven, so the strip skips it
+
+xpcproxy (disassembly, x86_64 slice, `0x1000058f4..0x100005ac7`): if a byte in the job attributes (`+0x88`) is
+set, it builds an XPC message `{routine: 0x3f4, program, path, uid, mode, identifier, argv}`, sends it
+(`0x100006dc3`, via `_xpc_pipe_interface_routine`) and treats a nonzero reply as
+`"Unable to verify trusted spawn(%s, %s, %s, %d, %d)"`. The `identifier` comes from another attribute field
+(`+0x90`). When the byte is clear the whole step is skipped. The `_Conclave` value is the natural source of
+that field (verify: launchd packs the attribute blob, and launchd isn't extracted).
+
+Consequences:
+- **Update 6 hypothesis 1 ("a userland conclave step in xpcproxy keyed on the entitlement") is weakened.**
+  xpcproxy's conclave-related verification is keyed on a job attribute that the strip clears, not on the
+  target's entitlement. With the key gone xpcproxy doesn't ask launchd to verify anything.
+- This routine is plausibly the origin of the earlier launchd rejection when `_Conclave` was present (the
+  TODO line: "launchd rejects plists with `_Conclave` because there is no trust cache"). Verify with the old log text.
+- `posix_spawnattr_set_conclavememlimit_ext` is called unconditionally for every job (it is part of the
+  jetsam block), so it isn't WindowServer-specific.
+
+### Which line did rift see? xpcproxy distinguishes the two cases
+
+After its final `posix_spawn`/`posix_spawnp` (`0x10000622f`), xpcproxy tests the error: if it is ENOENT (2),
+EACCES (13) or ENOTDIR (20) and the path is absolute, it calls `access(path, X_OK)`.
+- `access` fails -> logs `access(%s, X_OK) failed with errno %d - %s` (the file isn't reachable from xpcproxy).
+- `access` succeeds -> falls through to the generic `posix_spawn(%s)` log with the errno.
+- EBADARCH has its own `posix_spawn(%s) EBADARCH` line.
+
+So the exact wording of the line settles it: **`posix_spawn(<WindowServer path>)` with errno 2** means the file
+is reachable and executable for xpcproxy, and the ENOENT comes from inside the kernel's `posix_spawn`
+(spawn attributes, file actions, exec). **`access(... X_OK) failed with errno 2`** would mean a path
+problem after all. (verify against the actual line; the report so far says "launchd's posix_spawn", which could be either.)
+Also: if the line comes from `launchd:` and not `xpcproxy[pid]:`, then xpcproxy never ran for this job.
+
+### What the kernel spawn sees from xpcproxy (candidates for an ENOENT inside the kernel)
+
+xpcproxy builds, per job: arch preference (`posix_spawnattr_setarchpref_np`), process type, QoS, cpu monitor,
+the full jetsam block (priority, memory, thread, address, port, fd, kqworkloop and conclave limits), launch type,
+crash behaviour/count, darwin role, platform (`..._set_platform_np`), special/registered ports, AMFI spawn
+constraint (`amfi_launch_constraint_set_spawnattr`, not for WindowServer, which has none), a `"Sandbox"` MAC policy
+blob (profile name, container), and file actions (stdin/out/err open of `/dev/null` or the job's paths; none set
+for WindowServer). Nothing in that list is unique to WindowServer except: process type `Interactive`, the
+profile name, and the MachServices. In the kernel, the one piece that can return ENOENT by *name lookup* is the
+real Sandbox kext (named profile not found); on this boot only the stand-in is registered and its policy has no
+spawn/exec hook (`tools/loadkexts.c`, verify the kernel doesn't require one for a `"Sandbox"` blob).
+
+### What this does and does not say about the kernel
+
+I can't name a kernel patch. There is no kernel binary here, so no addresses. The conclave pieces in public xnu
+(`exclaves_*`, conclave attach at exec) are `CONFIG_EXCLAVES` code, arm64-only (verify for xnu-13432 x86_64).
+`conclave-host` is a signing entitlement that only matters if some kernel or userland code asks for it; the strip
+removed the attribute that would make xpcproxy ask. If the kernel x86_64 build did check `conclave-host` at
+exec with no conclave attached, that is the path to look for first; the way to find it is the exec-path
+hook from update 5 (needs addresses from rift's kernel).
+
+### Updated ranking (all unverified)
+
+1. **The ENOENT is raised inside the kernel's exec/spawn for WindowServer, with the path reachable.** Reading the
+   exact log line (xpcproxy `posix_spawn(...)` vs `access(...)`) confirms or kills this. Inside the kernel:
+   something specific to WindowServer's signature/entitlements/attributes (conclave-host, `Interactive`,
+   library validation, platform identifier 26, the sandbox profile blob). No more desk narrowing is possible.
+2. **A different job's spawn, not WindowServer's** (the line names the right path but a dependency of the job fails).
+   Weak.
+3. **A path problem after all** (`access` failure). Weak, would show in the line.
+
+### Next
+
+1. rift/riftsclaude: the exact xpcproxy/launchd line for WindowServer, including the word `access` or `posix_spawn`,
+   and who printed it. Zero cost, decides 1 vs 3.
+2. `wsdiag` T1 (direct exec from `sh`): if it runs, the kernel exec of the file is fine and the cause is one of the
+   spawn attributes. T3b/T5 are then the way to bisect them (they remain proposed, see update 6).
+3. Kernel exec-path hook: needs addresses from rift's kernel; nothing to build until then.
+4. Get launchd's x86_64 slice from the same installer and run `strings -a | grep -i -E 'conclave|trusted spawn|0x3f4'`: it
+   shows what launchd derives from `_Conclave` and which errors it can send back (facts only).
+
+## Update 6: decmpfs and launch constraints are dead; exclaves/conclave is the lead (2026-11-28) (ranking superseded by update 7)
 
 New verified facts (from decoding WindowServer and xpcproxy out of rift's `partition3_before_rewrite.img` with
 macOS libcompression, then running `codesign` on them):
