@@ -5,6 +5,34 @@ files were opened. The evidence is the repo (loader, `tools/`, `TODO.md`) and th
 on the real PC, launchd and most daemons start, but launchd's `posix_spawn` of WindowServer fails with
 errno 2.
 
+## wsdiag: a boot-time bisect (2026-11-28)
+
+Desk analysis is exhausted (updates 1-5). `tools/wsdiag.sh` + `tools/com.anathema.wsdiag.plist` are a
+launchd daemon that runs on the booted root, waits 60 s (so launchd's own attempt has happened) and
+prints short `wsdiag:` lines to the console. Not run anywhere yet (only `sh -n` and `plutil -lint`).
+`tools/patchroot2.sh` copies both into the recovery root if the helper root carries them in
+`/usr/local/bin` (same way as `mountpayload.sh`; the helper root is built outside the repo).
+
+Tests, each isolating one variable:
+
+- **T0** `launchctl print system/com.apple.WindowServer` (state, last exit), plus `ls -l` and the decmpfs xattr.
+- **T1** exec the original path directly from `sh` in the background: no job attributes, no xpcproxy.
+- **T2** `cat` the binary to `/tmp/ws.copy` and exec that: keeps the embedded signature, drops decmpfs.
+- **T3** the same binary as a plain launchd job (no `POSIXSpawnType`, no `MachServices`).
+- **T4** `launchctl kickstart -k` of the real job (timing; `tools/startws.sh` does this after 45 s).
+
+How to read it (verify; the output wording is a guess):
+
+| result | meaning | next |
+| --- | --- | --- |
+| T1 and T2 both `No such file or directory` (rc 127) | image content: signature, constraints, entitlements; not launchd | kernel hook on the exec path (needs the kernel binary for VAs) |
+| T1 fails, T2 runs | file or vnode-specific at exec: decmpfs as the kernel reads it, which our host reader doesn't cover | look at the kernel's decmpfs read at exec |
+| T1 runs (alive or any rc other than ENOENT) | exec works; the failure is launchd/xpcproxy job spawn | T3 vs T4: T3 runs and the real job doesn't = job attributes (`Interactive`, `MachServices`); T4 runs = timing, install `startws.sh` |
+| T1 brings WindowServer up | that is the goal | the GPU payload is next |
+
+Before rebuilding anything: grep rift's existing `/tmp/fin_clean.log` (the QEMU boot of `finalize.sh`)
+for `WindowServer|posix_spawn`. If QEMU shows the same errno 2, iterate there, not on the Ryzen.
+
 ## Update 5: the binary is clean too, two causes left (2026-11-28)
 
 New evidence from riftsclaude, read-only on the stick's root:
