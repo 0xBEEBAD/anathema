@@ -32,7 +32,7 @@ if [ -d $R/usr/bin ]; then
 		/bin/cat $W
 		echo "patcher2: ---- end plist ----"
 		for p in $(/usr/bin/grep -A1 -E 'Standard(Out|Error)Path' $W | /usr/bin/sed -n 's:.*<string>\(.*\)</string>.*:\1:p'); do
-			d=$(/usr/bin/dirname $p)
+			d=${p%/*}
 			echo "patcher2: ws log path $p"
 			/bin/mkdir -p $R$d
 			/bin/ls -ld $R$d
