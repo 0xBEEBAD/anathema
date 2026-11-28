@@ -5,6 +5,100 @@ files were opened. The evidence is the repo (loader, `tools/`, `TODO.md`) and th
 on the real PC, launchd and most daemons start, but launchd's `posix_spawn` of WindowServer fails with
 errno 2.
 
+## Update 6: decmpfs and launch constraints are dead; exclaves/conclave is the lead (2026-11-28)
+
+New verified facts (from decoding WindowServer and xpcproxy out of rift's `partition3_before_rewrite.img` with
+macOS libcompression, then running `codesign` on them):
+
+| | WindowServer (fails) | xpcproxy (works) |
+| --- | --- | --- |
+| decompressed | clean, 47568 bytes, thin x86_64 | clean, 98064 bytes |
+| CodeDirectory flags | `0x2000` (library validation) | `0x10000` (runtime) |
+| platform identifier | 26 | (same family, verify) |
+| launch constraints | **none** | "Has Self Launch Constraints" |
+| entitlements | 55, including `com.apple.private.exclaves.conclave-host`, `com.apple.private.gpuwrangler`, `com.apple.private.iokit.displayservice` | 7, including `com.apple.private.exclaves.conclave-spawn`, `com.apple.private.spawn-driver`, `com.apple.private.spawn-subsystem-root` |
+| signer / DR | macOS Software Signing; `identifier com.apple.WindowServer and anchor apple` | |
+
+### Status changes
+
+- **(a) decmpfs read failure: dead.** Apple's LZVN decoder decompresses both files cleanly.
+- **(b), launch-constraint branch: dead.** WindowServer has no launch constraints. The branch that remains
+  of (b) is the entitlement branch, and it is now an exclaves/conclave question (below).
+- **Repo bug, unrelated to the kernel:** `anathema-media` fails on both files with
+  `lzfse: PayloadOverflow`. `codec.rs::lzvn_raw` wraps raw LZVN in a `bvxn` header and feeds it to
+  `lzfse_rust::decode_bytes`, which overflows. Probably the header layout or a missing end/size
+  handling (verify); a direct LZVN decoder would avoid the wrapper. `codec.rs` already has a `Nibbles`
+  helper below it. Not fixed here (notes only). It does mean our extract tool can't produce these files;
+  use macOS libcompression.
+
+### What the conclave key and entitlements are (public knowledge, verify against 27)
+
+- Exclaves are the Secure-Kernel-side world on recent Apple Silicon. xnu has `CONFIG_EXCLAVES` code
+  (`exclaves_*`, `conclave` = an exclave-side resource domain bound to a process). It is **arm64 only**;
+  on x86_64 it is compiled out or stubbed (verify for xnu-13432).
+- `com.apple.private.exclaves.conclave-host` marks a binary that may *host* a conclave (it is the
+  process the conclave is attached to). `conclave-spawn` marks the spawner that may start such a
+  process (xpcproxy has it; so does launchd, verify). The pairing fits: launchd/xpcproxy spawn a
+  `_Conclave` job and tell the kernel which conclave to attach, and the kernel checks the host
+  entitlement on the target (verify).
+- The repo's own TODO says launchd rejects a plist carrying `_Conclave` when there is no trust
+  cache. So launchd already has a conclave-aware trust check keyed on that plist key. The strip
+  (`sed '/_Conclave/{N;d;}'`) removes the key and its value line only.
+
+### Can this make `posix_spawn` return ENOENT? Ranked (all unverified)
+
+1. **A userland conclave lookup keyed on the target's entitlement, not on the plist key** (launchd or
+   xpcproxy sees `conclave-host` in WindowServer's signature and tries to resolve or attach a conclave
+   or its manifest/resource, which doesn't exist on this root or kernel, and the failure surfaces as
+   the spawn's errno 2). It fits every fact: the file exists and decompresses, there are no
+   constraints, xpcproxy works, and only WindowServer carries `conclave-host`. No evidence for or
+   against it yet. (verify)
+2. **The kernel exec/spawn path**, with `conclave-host` seen at exec. On x86_64 the conclave code is
+   compiled out (verify), which makes ENOENT from here unlikely. If the Intel build still ships stubs, they
+   return `KERN_NOT_SUPPORTED`/`ENOTSUP`/`ENOSYS`-style errors, not ENOENT (verify). The repo patches
+   (skip `trust_cache_runtime_init`, the amfi stand-in returning 0, `arcade_ast` skip) never touch
+   exclaves, and no repo file mentions conclave/exclave except the TODO line.
+3. **The `_Conclave` strip leaves a job that launchd treats as ordinary but whose binary still expects a
+   conclave** (WindowServer then fails at a later step). That would be a crash or exit after exec, not a
+   spawn errno, so it doesn't match errno 2 unless combined with 1.
+4. **Something unrelated to exclaves** that only WindowServer has: library validation (`0x2000`) and
+   platform identifier 26 on a binary with no trust cache entry, or any of its 55 other entitlements
+   (`gpuwrangler`, `displayservice`) feeding an exec-time check. These give EPERM/kill rather than
+   ENOENT as far as I know (verify).
+
+### Read-only checks (riftsclaude)
+
+1. The launchd line when `_Conclave` was still present: the rejection message. It names the check. Rift
+   saw it before the strip; ask for the exact text (`grep -a -i conclave` in any old serial log).
+2. The exact failing spawn line, and whether it names xpcproxy's or launchd's `posix_spawn`
+   (`launchd:` vs `xpcproxy[pid]:`). Search the same log for `conclave`, `exclave`, `manifest`.
+3. `codesign -d --entitlements :- <ws.bin>` in full, and `strings -a <ws.bin> | grep -i -E 'conclave|exclave'`.
+   Same for `launchd` (which entitlements does it have, `conclave-spawn`?) and for xpcproxy.
+4. `plutil -p` of the *unpatched* WindowServer plist from the pre-patch backup, to see the original
+   `_Conclave` key and value shape (does it name a conclave id, a path or a bool?).
+5. `strings -a` on `/usr/libexec/xpcproxy` and launchd for `conclave`: a path or resource name listed
+   there is the thing a lookup could miss.
+
+### Experiments (UNTESTED, for rift's next rebuild)
+
+- **E1: wsdiag T1/T2/T3/T3b/T4** (already in the tree). T1 (direct exec from `sh`) is the discriminator:
+  if the binary runs there, the kernel exec path is fine and the failure is the launchd/xpcproxy spawn,
+  i.e. hypothesis 1. T3b is the plain job with `POSIXSpawnType Interactive`.
+- **E2: T5, a copy without the `conclave-host` entitlement** (new, optional, untested). On the Mac:
+  ```
+  codesign -d --entitlements :- ws.bin > ents.plist
+  plutil -remove 'com.apple.private.exclaves.conclave-host' ents.plist   # key path may need quoting (verify)
+  cp ws.bin ws_noconclave && codesign -f -s - --entitlements ents.plist ws_noconclave
+  ```
+  Put `ws_noconclave` in the helper root's `/usr/local/bin` next to `wsdiag.sh`; `patchroot2.sh` copies
+  it and `wsdiag.sh` runs it as a launchd job with the same attributes as T3b. Reading it: T3b fails
+  with errno 2 and T5 runs = the `conclave-host` entitlement (hypothesis 1) is the trigger, and the
+  eventual fix is a launchd/xpcproxy-side bypass or a re-signed WindowServer. Both fail = it isn't the
+  entitlement. Caveats: an ad hoc signature drops the platform identifier and the Apple signature, so a
+  pass or fail is not purely about the entitlement (verify what AMFI does without trust cache).
+- **Restoring `_Conclave`** is not proposed: it reverts to the earlier launchd rejection and teaches
+  nothing new beyond check 1 above.
+
 ## wsdiag: a boot-time bisect (2026-11-28)
 
 Desk analysis is exhausted (updates 1-5). `tools/wsdiag.sh` + `tools/com.anathema.wsdiag.plist` are a
@@ -37,7 +131,7 @@ to the console so the shell's own message is visible. In QEMU, grep for `wsdiag:
 Before rebuilding anything: grep rift's existing `/tmp/fin_clean.log` (the QEMU boot of `finalize.sh`)
 for `WindowServer|posix_spawn`. If QEMU shows the same errno 2, iterate there, not on the Ryzen.
 
-## Update 5: the binary is clean too, two causes left (2026-11-28)
+## Update 5: the binary is clean too, two causes left (2026-11-28) (superseded by update 6)
 
 New evidence from riftsclaude, read-only on the stick's root:
 
