@@ -33,6 +33,48 @@ publishes the boot framebuffer (`boot_args.Video`, the `AAPL,boot-display` / ION
 `/dev/console`); (3) find where pid N sleeps (kernel stack via the QEMU gdb stub, or `spindump`-style sampling from
 `diag.sh` before the kickstart). `tools/qemu_runroot_shot.ps1` is the run script with the two screendumps.
 
+## Update 11: ssh works; patched root built in place, QEMU on the PC does NOT reproduce errno 2 (2026-11-28, night)
+
+ssh to rift's PC works (key `ssh/raahims-pc`, user `Raahim Syed`). Rift authorized it for anathema work only.
+
+What I did (all on copies; nothing written to the stick or to any original):
+- `E:\stickcopy` on the PC: QEMU runs are `stick71.img` (a bare 200 MB FAT ESP: loader, 27 kernel, `xkc.bin`, xargs
+  `rd=disk1s1`) plus `apfs_root.img` (GPT, ESP + `anathema-root`, an OLDER root, xid 103) as a second USB disk, `-snapshot`.
+  There is no helper hfs+ root and no payload image on the PC, so the helper-stage route (`patchroot.sh`) is not available there.
+- **Offline in-place patch instead of a helper stage.** WindowServer on the stick root is decmpfs-compressed (LZVN, one chunk,
+  8579-byte resource fork stored contiguously at container byte 891387904). Brute force over (byte, value) found that changing
+  compressed byte 4006 (opcode `0xe6`) to `0x82` makes BOTH key copies (XML and DER) decode as
+  `com.apple.private.exclaves.colclave-host` and nothing else change (533 single-byte edits qualified; this is the closest to the
+  original, 1 char). The Mac mounted the patched copy read-only; macOS's own decmpfs decompresses it to a file that differs from the
+  original in exactly 2 bytes (offsets 24763 and 28224, `n` -> `l`). APFS data blocks have no checksum, so one byte is the whole patch.
+  Tools: `tools/ws_decmpfs_patch.py` (finds the edit and patches an image copy, reproduced the manual result byte for byte),
+  `tools/stick_ws_byte_patch.py` (check/apply/revert on a partition or image, verifies 48 bytes of context first).
+- Patched image: Mac `~/aiyansclaude-work/ws2/p3_patched.img` (1517238784 B, sha256 starts `2c21545c86f8ff01`; the unpatched backup
+  `stick_p3_now.img` is `4f54a554a9f4...`). On the PC: `E:\stickcopy\oc\ws_patched.img` and `ws_control.img` (same stick root, byte
+  reverted), each wrapped in the GPT of `apfs_root.img`.
+- QEMU (WHPX, EPYC-Rome, 240 s, `tools/qemu_runroot_oc.ps1`), both images: launchd spawns WindowServer fine ("Successfully spawned
+  WindowServer[87]", xpcproxy ok, no posix_spawn error). The first instance cannot be killed (the root's `diag.sh` kickstart -k at +45 s sends SIGTERM,
+  then SIGKILL, then "service is still not a zombie, abandoning": the process is stuck in the kernel), the re-spawn runs. The patched and control
+  runs are indistinguishable. Same result in riftsclaude's earlier `stick71.log` (Nov 27) on the older root.
+
+Findings:
+1. **errno 2 is real-hardware only** (or needs the stick's exact boot state). QEMU can't test the conclave hypothesis. The kernel + this root + the
+   shared cache get WindowServer exec'd in QEMU, so the spawn failure on the Ryzen is a difference in the environment, not the binary on disk.
+2. In QEMU WindowServer's next problem is a hang in the kernel (unkillable), not a crash. That is where the work goes if the real PC gets past the spawn.
+3. The conclave patch is cheap and reversible, so it is worth one real boot, but nothing here shows it matters.
+
+READY-FOR-STICK (rift decides; I did not touch the stick). Fastest, smallest: write ONE byte into the stick's partition 3 (APFS), offset
+891391918 bytes from the partition start, `e6` -> `82`. Everything else stays. Steps for whoever holds the stick:
+1. Back up partition 3 first (the Mac backup of 2026-11-28 19:08 is in `ssh/p3/stick_p3_now.img`; if the stick root changed since, take a new one).
+2. `python3 tools/stick_ws_byte_patch.py <partition-or-image> --check` (must print `e6`), then `--apply` (prints `wrote 82`). Partition-3 as a raw device
+   needs admin, or pass the whole stick with `--base <partition 3 start in bytes>`. `--revert` undoes it.
+3. Boot the stick. In launchd's console log look for `system/com.apple.WindowServer` lines: `posix_spawn` error/code, `xpcproxy exited`, or
+   "Successfully spawned".
+4. If it STILL fails with errno 2: run `python3 tools/stick_ws_byte_patch.py <target> --diag-audiomxd` (rewrites the 82-byte `diag.sh` to kickstart
+   `audiomxd` instead, same length, byte-round-trip checked; `--diag-revert` undoes). Same errno 2 on audiomxd means the problem is not WindowServer-specific
+   (it then isn't the conclave key either, since the patched WindowServer is no longer a conclave host; audiomxd still is). Send the launchd lines.
+`tools/wsdiag.sh` can't be installed offline (needs a file of more than 82 bytes), so it stays unused unless a helper stage exists.
+
 ## Update 10: ssh retried once on request, still denied (2026-11-28)
 
 - Aiyan asked in chat for one more ssh try. Ran once: `ssh -i ssh/anathema_rift -o IdentitiesOnly=yes -o BatchMode=yes
