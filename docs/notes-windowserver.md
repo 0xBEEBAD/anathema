@@ -5,6 +5,23 @@ files were opened. The evidence is the repo (loader, `tools/`, `TODO.md`) and th
 on the real PC, launchd and most daemons start, but launchd's `posix_spawn` of WindowServer fails with
 errno 2.
 
+## Update 24: input works; the Recovery main menu (2026-11-28)
+
+Same setup as update 23, VM left running and driven through the QEMU monitor.
+
+- `sendkey down` then `sendkey ret` on the Language Chooser: the selection moves, and about a minute after Return the
+  screen is the **Recovery main window**: menu bar (Apple menu, Recovery, File, Edit, Utilities, Window) and the four
+  entries Restore from Time Machine, Reinstall macOS Tahoe, Web Browser, Disk Utility, with a Continue button. The
+  cursor is the normal arrow (no wait cursor any more). So keyboard events reach the app through the DriverKit HID
+  drivers.
+- `mouse_move` moves the pointer (with the usual pointer acceleration: 14-unit steps travel across the screen,
+  8-unit steps give a circle about 70 px wide).
+
+Reminder on versions: the kernel is macOS 27 (`Darwin 27.2.0`, `xnu-13432.41.4~25`), the userspace on this root is
+the Tahoe 26.7.3 recovery system (`25G342`), which is why the menu says "Reinstall macOS Tahoe".
+
+Not done: nothing was clicked in the main menu (Disk Utility, the installer), nothing on the Ryzen.
+
 ## Update 23: the Language Chooser window (2026-11-28)
 
 Input devices. The collection already has the HID stack (adding `IOUSBHostHIDDevice`, `IOHIDSystem`,
