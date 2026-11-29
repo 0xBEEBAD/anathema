@@ -5,6 +5,33 @@ files were opened. The evidence is the repo (loader, `tools/`, `TODO.md`) and th
 on the real PC, launchd and most daemons start, but launchd's `posix_spawn` of WindowServer fails with
 errno 2.
 
+## Update 19: what the recovery UI waits on (`sample` from inside the guest) (2026-11-28)
+
+Method: `/usr/bin/sample` exists on the recovery root and works. `tools/diag_sample.sh` replaces rift's `diag.sh`
+on a copy of the root (edited on the Mac with a read-write mount of a copy; only the changed 4 KiB blocks are
+sent to the PC and applied to a copy of `ws_control.img` after checking the base md5). Output goes to the serial log.
+
+- **The 2 minute stall in `recoveryosd`** (update 18): main thread in `SecKeychainLogin` ->
+  `KeychainImpl::unlock` -> `_SecAssociateIndirectUnlockKey` -> synchronous XPC. `securityd` at that moment is in
+  `SecCodeCopySigningInformation` -> `SecStaticCode::validateDirectory` -> `SecTrustEvaluate` -> synchronous XPC
+  (to `trustd`). It ends by timeout, then the session comes up.
+- **`RecoveryOS Agent` (the UI app):** main thread, inside its did-finish-launching handler, in
+  `AuthorizationCopyPreloginUserDatabase` (Security) -> `xpc_connection_send_message_with_reply_sync`. It is waiting
+  for `authd`, before it has made any window. That is the wait cursor.
+- **`authd`:** the thread on its `com.apple.security.auth.xpc` queue sits in `semaphore_wait_trap` under authd's
+  own (unsymbolized) frames, with no timeout seen in 2+ minutes. `storagekitd`, `securityd` and `secd` are idle in
+  their run loops at that time.
+
+Inferred, not verified: building the prelogin user database needs the Preboot volume, and authd is waiting on
+a disk operation that never completes. Supporting log lines from the same boots: the kernel prints
+`handle_get_dev_by_role:13150: disk2s1 This operation needs entitlement` right after the agent starts;
+`fskitd` exits with status 1 about every 10 s for the whole boot; the volume probes log `disk2sN: device is not
+readable`. Which of these blocks authd is not established.
+
+Next: symbolize authd's frames (it is open source in the Security project; offsets `0x18c89`, `0x16e1a`,
+`0x17206`, `0x15992`, `0x1e40e`, `0x1e353`, `0x2ac4a`) to name the call it waits in, and sample
+`diskarbitrationd` at the same moment.
+
 ## Update 18: the recovery session comes up; the UI app launches but draws no window (2026-11-28)
 
 Longer QEMU/WHPX boots (420 s) of `oc/stick_wi_ndrv.img` (both loader patches + `IONDRVSupport`).
