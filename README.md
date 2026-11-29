@@ -8,13 +8,16 @@ Boot **macOS 27** on a regular PC with **our own boot loader**. No OpenCore. Ana
 
 ## Where it stands
 
-Updated 2026-11-28.
+Updated 2026-11-29.
 
-Most of what follows was tested in QEMU (UEFI, USB stick, SATA and NVMe disks). First tests on a real PC (AMD Ryzen) have started: there the kernel boots and launchd and most daemons start, but WindowServer does not, so **there is no installer screen yet**.
+Most of what follows was tested in QEMU (UEFI, USB stick, SATA and NVMe disks). In QEMU, **WindowServer now starts and stays up**, and the recovery environment gets as far as its "connect a keyboard or mouse" setup screen. First tests on a real PC (AMD Ryzen) have started: there the kernel boots and launchd and most daemons start, but WindowServer did not. The new fixes have not been tried there, so **there is no installer screen on real hardware yet**.
 
-Open blocker:
+Reaching that setup screen takes more than what is on `main`: the `lifs` kext from the `xboot-kextd-busy` branch (not merged yet), a QEMU-only workaround that unloads `bluetoothd`, and one WindowServer restart from a diagnostic script. These runs also used a loader built from a newer, uncommitted tree; a loader built from `main` alone has not completed this boot.
 
-* **WindowServer does not start on real hardware.** launchd's `posix_spawn` of WindowServer fails with errno 2 (`ENOENT`). The suspected cause is a mismatch: the macOS 27 kernel running with a userspace from a different build. This is not confirmed yet.
+Open blockers:
+
+* **WindowServer does not start on real hardware.** launchd's `posix_spawn` of WindowServer fails with errno 2 (`ENOENT`). The suspected cause is a mismatch: the macOS 27 kernel running with a userspace from a different build. This is not confirmed, and the QEMU fixes have not been tried on that PC.
+* **No keyboard or mouse in recovery**, so the setup screen cannot be passed.
 
 Working:
 
@@ -22,12 +25,13 @@ Working:
 * **Kext collection built by us** (`tools/kcbuild.py` and `crates/anathema-kc`): links Apple's Intel kexts from the Tahoe and macOS 27 KDKs into one block the kernel loads. Storage (AHCI, NVMe, USB mass storage), USB, ACPI, APFS/HFS+, tmpfs and filesystem compression.
 * **Real userspace**: Apple's launchd, syslogd, bash, dyld and the real dyld shared cache run on the kernel. The commpage is mapped by a loader hook, and a stand-in Sandbox policy keeps launchd's service lookups working.
 * **Apple's recovery environment** (the x86_64 BaseSystem, APFS) boots and stays up.
+* **WindowServer in QEMU** starts and stays up, with two loader patches and Apple's generic framebuffer driver (`IONDRVSupport`) in the kext collection.
 * **CPUs**: Intel (Haswell to Cascade Lake in QEMU) and AMD (the loader detects it and patches CPU identification and timing; one core only for now, both in QEMU and on the real PC).
 * A `tools/` kit to build a GPT USB image: ESP with the loader, kernel and kexts, plus a root partition.
 
 In progress:
 
-* **Graphics and the installer window.** The NVIDIA GPU driver by NullMoth (RTX 20/30/40/50, separate noncommercial license) is being wired in; WindowServer and the installer need it.
+* **Graphics and the installer window.** The NVIDIA GPU driver by NullMoth (RTX 20/30/40/50, separate noncommercial license) is being wired in; WindowServer and the installer need it on real hardware.
 * **USB keyboard and mouse** in the recovery environment.
 * **Real hardware tests** (`crates/anathema-setup` builds the `anathema-xboot` USB stick ESP on Windows).
 

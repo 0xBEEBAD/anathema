@@ -3,12 +3,12 @@
 Open work, roughly in order. Pick one and say so in `dev-talk`.
 
 ## Getting to the installer
-- [ ] **WindowServer on real hardware.** The current blocker: launchd's `posix_spawn` of WindowServer fails with errno 2 (`ENOENT`). Suspected cause: the macOS 27 kernel running with a userspace from a different build. Not confirmed.
+- [ ] **WindowServer on real hardware.** The current blocker: launchd's `posix_spawn` of WindowServer fails with errno 2 (`ENOENT`). Suspected cause: the macOS 27 kernel running with a userspace from a different build. Not confirmed. In QEMU WindowServer now starts and stays up; those fixes have not been tried on the real PC.
 - [ ] **Real Sandbox policy.** A stand-in Sandbox policy in the loader now keeps launchd's service lookups working. Loading Apple's Sandbox kext still panics ("shenanigans", `evaluate.c`): it needs the platform sandbox profile.
 - [ ] **Trusted services.** launchd rejects plists with `_Conclave` (for example WindowServer) because there is no trust cache. We strip the key for now; a proper trust-cache story is better.
 - [ ] **Power management.** `pmset`/powerd have nothing to talk to, so the recovery system reboots. We stub `pmset` for now.
-- [ ] **Graphics.** A framebuffer driver and then the NVIDIA driver (built on NullMoth's macOS 27 driver) so WindowServer can draw.
-- [ ] **USB keyboard and mouse** (HID) in the recovery environment.
+- [ ] **Graphics.** Apple's generic framebuffer driver lets WindowServer draw in QEMU. Next is the NVIDIA driver (built on NullMoth's macOS 27 driver) for real hardware.
+- [ ] **USB keyboard and mouse** (HID) in the recovery environment. In QEMU, recovery is waiting on this at its setup screen.
 - [ ] **Installer app** launching on top of the above.
 
 ## Platform

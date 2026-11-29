@@ -71,8 +71,8 @@ export const how = {
 
 export const status = {
   title: "Where it stands",
-  updated: "Updated 24 Nov 2026",
-  sub: "Tested in QEMU with USB, SATA and NVMe disks. On a real PC, only the loader bring-up so far. Every line was written by an AI (Claude Code) under human direction, and none of it has been audited.",
+  updated: "Updated 29 Nov 2026",
+  sub: "Tested in QEMU with USB, SATA and NVMe disks. In QEMU, WindowServer starts and recovery reaches its keyboard and mouse setup screen, using a fix not merged yet and a QEMU-only workaround. On a real PC, the kernel, launchd and most daemons start, but WindowServer has not. Every line was written by an AI (Claude Code) under human direction, and none of it has been audited.",
   labels: { works: "Works", progress: "In progress", none: "Not yet" },
   rows: [
     { state: "works", name: "Own UEFI loader", text: "Starts the macOS 27.2 Intel kernel from a USB stick, with boot text on screen." },
@@ -81,12 +81,13 @@ export const status = {
     { state: "works", name: "Recovery environment", text: "Apple's x86_64 BaseSystem boots from APFS and stays up." },
     { state: "works", name: "Intel and AMD", text: "Haswell to Cascade Lake in QEMU. AMD is detected and patched, one core for now." },
     { state: "works", name: "Stick builder", text: "Tools that build the bootable USB image: loader, kernel, drivers and a root partition." },
-    { state: "progress", name: "Graphics", text: "The NVIDIA driver by NullMoth is being wired in so WindowServer and the installer can draw." },
+    { state: "works", name: "WindowServer in QEMU", text: "Starts and stays up on Apple's generic framebuffer driver. Not on real hardware yet." },
+    { state: "progress", name: "Graphics", text: "The NVIDIA driver by NullMoth is being wired in so WindowServer and the installer can draw on real hardware." },
     { state: "progress", name: "Windows setup app", text: "Builds the stick for you. In the repo, not yet tried on a real Windows PC." },
     { state: "progress", name: "Keyboard and mouse", text: "USB HID in the recovery environment." },
     { state: "progress", name: "Real hardware", text: "First boots on real boards, NVMe and USB." },
   ],
-  none: ["Wi-Fi", "Audio", "Bluetooth", "Sleep", "AMD multi-core", "Real PCs past the loader"],
+  none: ["Wi-Fi", "Audio", "Bluetooth", "Sleep", "AMD multi-core", "WindowServer on real PCs"],
 };
 
 export const notes = {
