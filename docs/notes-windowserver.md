@@ -5,6 +5,44 @@ files were opened. The evidence is the repo (loader, `tools/`, `TODO.md`) and th
 on the real PC, launchd and most daemons start, but launchd's `posix_spawn` of WindowServer fails with
 errno 2.
 
+## Update 18: the recovery session comes up; the UI app launches but draws no window (2026-11-28)
+
+Longer QEMU/WHPX boots (420 s) of `oc/stick_wi_ndrv.img` (both loader patches + `IONDRVSupport`).
+
+What `recoveryosd` does (its messages, in order): `pmset`, `mountrecursive` (fails after 31 s:
+`Failed to mount imgsrc device, no device info`), `Establishing an Aqua Session...`, `New Audit Session Created!`,
+then **2 min 4 s of silence**, then `Current Audit Session`, `Invoking SLSPackagesInitializeSessionPreferences()`,
+`Switched to per session launchd`, `Aqua session established.` The silent step sits where its strings mention
+the login keychain; `systemkeychain` is spawned at that moment and runs about 67 s. So the session is up roughly
+3 minutes after boot, and the earlier 200 s runs stopped before it.
+
+After that launchd bootstraps `gui/0`: `RecoveryOS Agent` (pid 698), `pboard`, `sharedfilelistd`,
+`iconservicesagent`, then `authd`, `storagekitd`, `coreaudiod`. The agent looks up `com.apple.dock.server`,
+`com.apple.window_proxies`, `com.apple.windowmanager.server` (none exist here) and then goes quiet. It does not
+exit or crash.
+
+The screen, two cases:
+- Root with rift's `diag.sh` neutralized (`oc/ws_nodiag.img`, the `kickstart -k` line byte-patched to `print`):
+  WindowServer is spawned once and never restarted. The screen keeps the kernel text with the arrow cursor drawn
+  over it for the whole run: this first instance never paints the display. recoveryosd has strings about
+  "informing WindowServer to start drawing"; those lines are not logged.
+- Root with `diag.sh` as is (`ws_control.img`; WindowServer is killed and restarted at 45 s): black screen, and
+  after the session is up the cursor is the **spinning wait cursor** (screendumps at 250, 360 and 420 s). So a
+  restarted WindowServer does composite, and it marks the foreground app as not responding.
+
+So the remaining gap is in userland: `RecoveryOS Agent` is alive but busy or blocked and never puts up a window.
+Unknown why. Leads, all unverified: there is no GPU and `/Library/GPUBundles` points at the payload partition,
+which is not mounted in QEMU (`com.anathema.payload` exits 1), so the app may be waiting on a Metal device;
+`logd` cannot load in this variant (`_LimitLoadToVariant HasFullLogging`), so nothing it says is visible;
+further keychain or storage timeouts like the 2 minute one.
+
+Not launchd bugs: `logd`, `securityd.system` and `prngseedd` are refused with error 158 because their plists limit
+them by variant (`HasFullLogging`, `_LimitLoadFromVariant IsRecovery`); that is by design on a recovery root.
+
+Next: run `/usr/bin/sample` on `RecoveryOS Agent` and WindowServer from a diag script and print it to the console
+(needs a writable copy of the root, or a new helper stage), or take the app's user stack from a RAM snapshot. And
+find what makes the first WindowServer instance hold off painting.
+
 ## Update 17: WindowServer runs and takes the display in QEMU (2026-11-28)
 
 The crash from update 16, located (`tools/wsstack/trace_crash_regs.sh`, `dsc_sym.py`):
