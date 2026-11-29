@@ -49,3 +49,4 @@ com.apple.driver.usb.AppleUSBHostDeviceSupport
 com.apple.AppleFSCompression.AppleFSCompressionTypeZlib
 com.apple.AppleFSCompression.AppleFSCompressionTypeDataless
 com.apple.iokit.IONDRVSupport
+com.apple.filesystems.lifs
