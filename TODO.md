@@ -7,7 +7,8 @@ Open work, roughly in order. Pick one and say so in `dev-talk`.
 - [ ] **Real Sandbox policy.** A stand-in Sandbox policy in the loader now keeps launchd's service lookups working. Loading Apple's Sandbox kext still panics ("shenanigans", `evaluate.c`): it needs the platform sandbox profile.
 - [ ] **Trusted services.** launchd rejects plists with `_Conclave` (for example WindowServer) because there is no trust cache. We strip the key for now; a proper trust-cache story is better.
 - [ ] **Power management.** `pmset`/powerd have nothing to talk to, so the recovery system reboots. We stub `pmset` for now.
-- [ ] **Graphics.** Apple's generic framebuffer driver lets WindowServer draw in QEMU. Next is the NVIDIA driver (built on NullMoth's macOS 27 driver) for real hardware.
+- [x] **Graphics.** The kext collection now includes the graphics kexts it was missing (IONDRVSupport added), and Apple's generic framebuffer driver lets WindowServer draw in QEMU. Next is the NVIDIA driver (built on NullMoth's macOS 27 driver) for real hardware.
+- [x] **Kext daemon and LiveFS.** The loader no longer holds the IOKit registry root busy while waiting for the kext daemon, and the LiveFS kext (lifs) is added to the collection and loaded at boot. work_interval_ctl can now create work intervals without the PRIV_WORK_INTERVAL grant.
 - [ ] **USB keyboard and mouse** (HID) in the recovery environment. In QEMU, recovery is waiting on this at its setup screen.
 - [ ] **Installer app** launching on top of the above.
 
