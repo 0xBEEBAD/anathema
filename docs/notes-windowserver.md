@@ -5,6 +5,41 @@ files were opened. The evidence is the repo (loader, `tools/`, `TODO.md`) and th
 on the real PC, launchd and most daemons start, but launchd's `posix_spawn` of WindowServer fails with
 errno 2.
 
+## Update 22: past the progress bar: the Language Chooser's "connect a keyboard or mouse" screen (2026-11-28)
+
+Long run of update 21's setup (900 s, screendumps at 4, 7, 10 and 13 minutes): the Apple logo and progress bar
+never change; the bar stays at its start and the wait cursor keeps spinning.
+
+Why (in-guest `sample` at 330 s): `RecoveryOS Agent` logs `Launching ".../CDIS/launchprogresswindow"` and
+`Launching ".../Language Chooser.app/..."`. `Installer Progress` idles in its event loop (it is only the logo
+window). **`Language Chooser` is blocked in its did-finish-launching handler:**
+`+[IOBluetoothHostController defaultController]` -> `-[IOBluetoothCoreBluetoothCoordinator init]` ->
+`-[CBPairingAgent initWithParentManager:]` -> `-[CBXpcConnection sendSyncMsg:args:]`, a synchronous XPC to
+`bluetoothd` that never returns. `bluetoothd` itself (sampled at 75 s) has a thread in
+`WiFiManagerClientCopyDevices` -> `-[CWWiFiClient interfaces]` -> `-[CWFInterface interfaceNames]`, a synchronous
+XPC to the Wi-Fi side that never returns. QEMU has neither a Bluetooth controller nor Wi-Fi.
+
+Test: the diag script runs `launchctl bootout system/com.apple.bluetoothd` at 75 s (status 0), before the session
+comes up (`oc/ws_sample6.img`). Result: the screendumps at 250, 360 and 420 s are 125 to 145 KB instead of 6 KB
+and show the Language Chooser's **keyboard and mouse setup screen**: a line drawing of a Mac with its power
+light, an arrow, and the text `support.apple.com/macsetup` on a dark gradient. That is real application UI,
+rendered and composited. It is the screen shown when no keyboard or pointing device is found.
+
+So the recovery UI is now waiting for input devices. The QEMU command line has no USB keyboard or mouse
+(`-device usb-kbd` / `usb-tablet` are not passed), and whether the collection has the USB HID drivers
+(`IOUSBHostHIDDevice`, `AppleUSBHostHIDDevice`, keyboard and pointer drivers under `IOHIDFamily`) was not checked.
+
+Notes:
+- The bluetoothd bootout is a QEMU workaround, not a fix. On the Ryzen the same chain exists if its Bluetooth or
+  Wi-Fi hardware has no driver here; the cleaner fix is to find why the Wi-Fi XPC never answers, or to keep
+  bluetoothd from loading on this root (a `patchroot` decision, not made here).
+- `Failed to transform process to kProcessTransformToUIElementApplication. -50` from the agent is logged and
+  seems harmless.
+- `fskitd` crash reports for the exfat and msdos FSKit modules appear in `/Library/Logs/DiagnosticReports`.
+
+Next: add `-device usb-kbd -device usb-tablet` to the QEMU runs and the USB HID kexts to the collection, and see
+whether the chooser moves on to the language list.
+
 ## Update 21: the recovery UI draws: Apple logo and progress bar in QEMU (2026-11-28)
 
 Why `fskitd` died (in-guest diag: `launchctl print` and one manual run of `/usr/libexec/fskitd`): it prints
