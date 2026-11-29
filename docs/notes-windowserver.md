@@ -5,6 +5,40 @@ files were opened. The evidence is the repo (loader, `tools/`, `TODO.md`) and th
 on the real PC, launchd and most daemons start, but launchd's `posix_spawn` of WindowServer fails with
 errno 2.
 
+## Update 23: the Language Chooser window (2026-11-28)
+
+Input devices. The collection already has the HID stack (adding `IOUSBHostHIDDevice`, `IOHIDSystem`,
+`AppleHIDKeyboard`, `AppleHIDMouse` as roots produces a byte-size-identical collection). With
+`-device usb-kbd -device usb-tablet` on the xHCI controller the keyboard enumerates, but:
+- QEMU put the tablet behind an auto-created hub and the kernel loops on
+  `AppleUSB20HubPort ... failed to address device` / `parent slot 4 ... is not a hub` (about 1400 times). Giving
+  the devices explicit root ports (`usb-kbd,port=3`, `usb-mouse,port=4`) avoids it. `p2=15,p3=15` on the controller
+  made both devices not enumerate at all.
+- **The HID drivers are DriverKit drivers and the kernel kills them:** `DK: entitlements are missing for
+  com.apple.AppleUserHIDDrivers[701]`, `provider entitlements check failed`,
+  `IOUserServer(...)::exit(Entitlements check failed)`. Same root as the work interval case: with the amfi stand-in
+  the kernel cannot read a process's entitlements.
+
+Fix used: boot-arg **`dk=0x8001`** (`kIODKEnable | kIODKDisableEntitlementChecking`), which this RELEASE kernel
+honours. Then: `DK: AppleUserUSBHostHIDDevice::start(IOUSBHostInterface) ok`,
+`DK: AppleUserHIDEventDriver::start(IOHIDInterface) ok`, for both keyboard and mouse.
+
+Result (`oc/stick_dk.img` = both loader patches, collection with `IONDRVSupport` + `lifs`, lifs in the load list,
+`dk=0x8001`; root `oc/ws_sample6.img` = bluetoothd booted out at 75 s; WHPX, `tools/qemu_runroot_ui.ps1`): at 250 s
+still the Apple logo, **at 360 s and 420 s the Language Chooser window: globe icon, "Language", the list with
+English selected, the continue arrow and the licence line.** Fully rendered text and controls on the IONDRV
+framebuffer, no GPU.
+
+Everything QEMU needs, in one place:
+1. loader: `KEXTD_BUSY_PATCHES`, `WORK_INTERVAL_PATCHES` (PR 11);
+2. collection: `IONDRVSupport`, `lifs`; load list: `lifs` (PR 11, needs the `xcp3.bin` rebuild);
+3. boot-args: `dk=0x8001`;
+4. root: bluetoothd not running (workaround), one WindowServer restart (rift's `diag.sh`; cause unknown);
+5. QEMU: keyboard and mouse on explicit xHCI ports.
+
+Not done: no input was sent, so it is not known whether clicks and keys reach the window or what follows the
+language screen. The wait cursor is still shown in the corner. Nothing on the Ryzen.
+
 ## Update 22: past the progress bar: the Language Chooser's "connect a keyboard or mouse" screen (2026-11-28)
 
 Long run of update 21's setup (900 s, screendumps at 4, 7, 10 and 13 minutes): the Apple logo and progress bar
