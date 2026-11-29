@@ -5,6 +5,36 @@ files were opened. The evidence is the repo (loader, `tools/`, `TODO.md`) and th
 on the real PC, launchd and most daemons start, but launchd's `posix_spawn` of WindowServer fails with
 errno 2.
 
+## Update 16: loader patch for the kextd busy count, and the crash that follows (2026-11-28)
+
+The call. `StartIOKitMatching` (`0xffffff80009d4290`) ends with `mov $1,%esi ... jmp *0x630(%rax)`: a tail call to
+the root's `adjustBusy(1)` (which is why update 15's backtrace showed the caller's return address instead).
+Patch: `0xffffff80009d42cd`, `be 01 00 00 00` -> `be 00 00 00 00`, so it becomes `adjustBusy(0)`.
+
+In the repo: branch `xboot-kextd-busy` (off `main`), `KEXTD_BUSY_PATCHES` in `crates/anathema-xboot/src/patches.rs`,
+always applied, with the expected bytes checked like every other patch. Host tests pass.
+
+Testing caveat, important: **`main`'s loader does not boot rift's `stick71` file set.** Built from `main` it stops
+after the second `commpage map stub installed` line (21 serial lines). The stick's `BOOTX64.EFI` (83456 bytes) is
+built from rift's uncommitted tree `~/src/anathema-core` (ahead 4, behind 54, `main.rs` modified), which has
+more patches and newer `xcp*.bin` blobs than the repo. So the patch was tested by copying that tree to
+`~/anathema-work/kextd-src`, adding the same `Patch` entry there, and building into `~/anathema-work/kextd-target`
+(rift's tree and target untouched). Result on `oc/stick_kextd.img` under WHPX:
+- `anathema-xboot: patched StartIOKitMatching: do not hold the registry root busy waiting for the kext daemon`.
+- No hang: zero `did not exit ... after SIGKILL` lines. WindowServer exits by itself.
+- WindowServer now dies with `SIGSEGV` 165 ms and 40 ms after its two spawns; every later attempt is
+  `posix_spawn(.../WindowServer), error 0x16 - Invalid argument` (12 times in 200 s).
+
+The crash (one TCG run, `hbreak` on `exception_triage`, `tools/wsstack/trace_exception.sh`): `EXC_BAD_ACCESS`,
+`KERN_INVALID_ADDRESS`, fault address `0x10`, so a read through a null pointer at offset 0x10. Only the first
+exception was captured (gdb's batch loop stopped after one hit) and it is assumed, not proven, to be WindowServer's.
+The user RIP was not recovered, so the faulting function is unknown. In QEMU there is no display at all, so a
+null display or device object is the obvious suspect (unverified).
+
+Next: (1) rift commits his loader tree so `main` can boot his stick, then this patch goes in on top; (2) recover
+the user RIP and registers for the crash (saved state from the thread's PCB) and symbolize against the shared
+cache on the root; (3) run the patched stick on the Ryzen, where `NVRMFB` can attach.
+
 ## Update 15: the stuck busy count is the kextd count from `StartIOKitMatching`; skipping it turns the hang into a crash (2026-11-28)
 
 Trace (QEMU TCG, gdb attached from reset, `hbreak` on `IOService::_adjustBusy(int, bool)` at `0xffffff80009e23c0`,
