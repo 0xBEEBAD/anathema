@@ -5,6 +5,40 @@ files were opened. The evidence is the repo (loader, `tools/`, `TODO.md`) and th
 on the real PC, launchd and most daemons start, but launchd's `posix_spawn` of WindowServer fails with
 errno 2.
 
+## Update 14: the hang located: WindowServer waits in `IOService::waitQuiet` on the registry root (2026-11-28)
+
+Method: QEMU TCG in rift's WSL (`-machine q35 -cpu EPYC-Rome -m 2G -s`, `stick71.img` + `oc/ws_control.img`;
+`-cpu Haswell` panics with an invalid opcode at 42 s). Once the log shows `did not exit 9 seconds after SIGKILL`,
+gdb stops the guest inside the kernel (`hbreak` on `_thread_block_reason`, so the kernel CR3 is live) and
+`monitor pmemsave` writes guest RAM to `/tmp/wsmem.bin` on the PC. Everything after that is offline on the snapshot
+(`tools/wsstack/`: page-table walk, thread and task lists, symbols from `llvm-nm` on the kernel + `xkc_full.map`).
+
+Layout facts for this kernel (xnu-13432.41.4~25), from the snapshot: `_threads` and `_tasks` are old-style queues
+(the pointers address the element base, not the link field). Thread: list link `+0x610`, task `+0x630`, kernel
+stack `+0x88`, state `+0x418`, wait event `+0x18`, continuation `+0x78`. Task: list link `+0x30`; the process name
+sits `0x1f3` below the task. rift's `gdbthreads.txt` assumes link-field pointers and loops forever on this build.
+
+Findings:
+- Both WindowServer instances (the abandoned one and the respawn) have one thread each, state `9`
+  (waiting, uninterruptible), which is why SIGKILL does nothing. Return addresses on its kernel stack:
+  `hndl_mach_scall64` -> `mach_msg2_trap` -> `mach_msg_overwrite_trap` -> `iokit_server_routine` ->
+  `IOService::waitQuietWithOptions` -> `IOService::waitForState` -> `thread_block_reason`.
+- `bluetoothd` has a thread in the same call on the same wait event. The event is an object whose vtable is
+  `IOPlatformExpertDevice`: the IOKit registry root.
+- The root's `__state[1]` is `0x10000001`: busy count 1 plus the waiter flag. A scan of all RAM for other
+  IOService-shaped objects with a nonzero busy count finds none (heuristic scan; an object outside the filter
+  would be missed). So the root looks busy on its own account, not because a child driver is still matching.
+
+So in QEMU the spawn works, and WindowServer's first IOKit step, waiting for the registry to go quiet with no
+timeout, never returns because the root's busy count stays at 1. Not yet known: who took that count. Candidates
+(unverified): a registration or matching job on the root that never completes, or the kext-load handshake with
+`kernelmanagerd` (pid 60 runs; its `logd`/`opendirectoryd` lookups fail).
+
+Next: log every change of the root's busy count from early boot and find the unbalanced `+1`: breakpoint on
+`IOService::_adjustBusy` (or `adjustBusy`) printing `this`, the delta and the caller, filtered to the root. One TCG
+boot. If it is the `kernelmanagerd` handshake, the fix is in userland or a loader patch that releases the count.
+Still open for the Ryzen: whether the errno 2 report is real there; QEMU never shows it.
+
 ## Update 13: correction to update 12, and the IONDRVSupport experiment (2026-11-28)
 
 **Update 12 was wrong about the stick.** `tools/kc-roots.txt` is stale. The collection the stick actually boots
