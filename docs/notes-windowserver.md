@@ -5,6 +5,43 @@ files were opened. The evidence is the repo (loader, `tools/`, `TODO.md`) and th
 on the real PC, launchd and most daemons start, but launchd's `posix_spawn` of WindowServer fails with
 errno 2.
 
+## Update 15: the stuck busy count is the kextd count from `StartIOKitMatching`; skipping it turns the hang into a crash (2026-11-28)
+
+Trace (QEMU TCG, gdb attached from reset, `hbreak` on `IOService::_adjustBusy(int, bool)` at `0xffffff80009e23c0`,
+every call logged with `this`, delta, the top provider's `__state[1]` and a frame-pointer backtrace; 234 calls up to
+the hang; `tools/wsstack/trace_adjustbusy.sh`, `busy_net.py`). Hardware watchpoints did not work from a gdb batch
+script against this stub ("Cannot execute this command while the target is running"), hence the breakpoint log.
+
+- Net busy per object over the whole boot: the root (`IOPlatformExpertDevice`) is `+1`, everything else nets to
+  zero or below. The root gets three calls: `+1` from `registerService` -> `startMatching` (in `StartIOKitMatching`),
+  `-1` from `_IOConfigThread::main` (those two balance), and one bare **`IOService::adjustBusy(+1)` whose return
+  address is `0xffffff80002bb162`**, inside the function that calls `StartIOKitMatching` (nm names it
+  `_scale_setup+0x682`, the nearest symbol). Nothing ever undoes it.
+- That matches public xnu: `StartIOKitMatching()` adds a busy count on the registry root "until kextd has
+  completely finished launching", released when the kext daemon sends `kIOCatalogKextdFinishedLaunching`. On this
+  boot `kernelmanagerd` runs but that message never arrives (inferred from the count; the daemon's own state was
+  not inspected). So every `IOKitWaitQuiet` caller without a timeout blocks forever: WindowServer and `bluetoothd`.
+
+Experiment (`tools/wsstack/skip_kextd_busy.sh`): same boot, gdb changes that one call to `adjustBusy(0)` and then
+just continues.
+- The hang is gone. WindowServer now runs about 3 s and dies: `exited due to SIGSEGV | sent by exc handler`,
+  twice in a row (pids 93 and 103).
+- On the third try launchd logs `Service could not initialize: posix_spawn(.../SkyLight.framework/Resources/WindowServer),
+  error 0x16` and `xpcproxy exited due to exit(78)`. So after repeated crashes the failure does take the shape of a
+  `posix_spawn` error from xpcproxy (here 22, not 2). The Ryzen "posix_spawn errno 2" report may be this second-stage
+  symptom rather than the first failure (unverified; needs the real log from its first spawn onward).
+- Screendumps at 220, 300 and 395 s are still two-colour (text console): nothing drawn. QEMU has no NVIDIA card.
+
+Next:
+1. Make the skip a loader patch instead of a gdb edit: in `anathema-xboot`, neutralize the call that returns to
+   `0xffffff80002bb162` (check the bytes first; expected a 5-byte `call` at `0xffffff80002bb15d`), guarded by the
+   kernel UUID. Alternative without a kernel patch: have something in userland send
+   `kIOCatalogKextdFinishedLaunching`, or find why `kernelmanagerd` does not.
+2. Find the SIGSEGV: where WindowServer faults (user RIP and faulting address). No logd or crash reporter on this
+   root, so take it from the kernel (breakpoint on the exception path for that pid) or run WindowServer with stderr
+   on the console.
+3. Re-test on the Ryzen with the patch; that is the only place a framebuffer (`NVRMFB`) can attach.
+
 ## Update 14: the hang located: WindowServer waits in `IOService::waitQuiet` on the registry root (2026-11-28)
 
 Method: QEMU TCG in rift's WSL (`-machine q35 -cpu EPYC-Rome -m 2G -s`, `stick71.img` + `oc/ws_control.img`;
