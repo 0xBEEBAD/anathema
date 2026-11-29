@@ -219,6 +219,17 @@ pub const NOKEXT_PATCHES: &[Patch] = &[Patch {
     why: "skip exe boothash salt check (no corecrypto image)",
 }];
 
+// always applied: StartIOKitMatching() ends with getRegistryRoot()->adjustBusy(1), a busy count the kernel
+// holds until the kext daemon reports that it finished launching. on this boot that report never comes, so
+// the registry root stays busy and every IOKitWaitQuiet caller without a timeout (WindowServer, bluetoothd)
+// blocks forever in IOService::waitQuiet. the patch turns the tail call into adjustBusy(0).
+pub const KEXTD_BUSY_PATCHES: &[Patch] = &[Patch {
+    va: 0xffff_ff80_009d_42cd,
+    expect: &[0xbe, 0x01, 0x00, 0x00, 0x00],
+    replace: &[0xbe, 0x00, 0x00, 0x00, 0x00],
+    why: "StartIOKitMatching: do not hold the registry root busy waiting for the kext daemon",
+}];
+
 // always applied: the stock macOS 27 x86_64 kernel runs its early memory reservations before
 // virtual_space_start/end are set (they stay 0), so the first reserved range is mapped at address 0.
 // the stub asks pmap_virtual_space() for the real range first, then continues into the original code.

@@ -34,7 +34,7 @@ mod uefi_app {
         patch_tsc_ratio_site, prepare_commpage_enter_blob, prepare_loadkexts_blob,
         relocate_marker_cave, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
         AMD_SITE_PA, CP2_PA, CPUID_FAMILY_PA, CPUID_MODEL_PA, CPUID_STEPPING_PA, CP_INIT_PA,
-        CP_PA, CP_TEXT_INIT_PA, EARLY_VM_PATCHES, FIXED_LOCATOR_PA, LOAD_INIT_PA, LOG_PA,
+        CP_PA, CP_TEXT_INIT_PA, EARLY_VM_PATCHES, FIXED_LOCATOR_PA, KEXTD_BUSY_PATCHES, LOAD_INIT_PA, LOG_PA,
         MARKER_MAGIC, NOKEXT_PATCHES, TSC_RATIO_SITE_PA, VM_MAP_EXEC_PA,
     };
     use core::arch::asm;
@@ -800,7 +800,7 @@ mod uefi_app {
             let empty: &[Patch] = &[];
             let lists: [&[Patch]; 4] = [
                 EARLY_VM_PATCHES,
-                empty,
+                KEXTD_BUSY_PATCHES,
                 if have_kext { empty } else { NOKEXT_PATCHES },
                 if want_amd_patch { AMD_PATCHES } else { empty },
             ];
