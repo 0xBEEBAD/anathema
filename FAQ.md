@@ -16,10 +16,10 @@ A research project that boots **macOS 27 on an ordinary PC with its own boot loa
 
 ### Does it boot macOS?
 
-**Partly, and only to text so far.**
+**Partly. There is no desktop or installer yet.**
 
-* In QEMU the kernel, our kext collection, launchd and Apple's recovery environment boot and stay up.
-* First tests on a real PC (AMD Ryzen) have started. There the kernel boots and launchd and most daemons start, but WindowServer does not. So there is no installer screen, no desktop and no apps yet.
+* In QEMU the kernel, our kext collection, launchd and Apple's recovery environment boot and stay up. WindowServer now starts there too, and recovery reaches its "connect a keyboard or mouse" setup screen (this needs a fix that is not merged yet and a QEMU-only workaround).
+* First tests on a real PC (AMD Ryzen) have started. There the kernel boots and launchd and most daemons start, but WindowServer did not. The newer fixes have not been tried there, so there is no installer screen, no desktop and no apps yet.
 
 The [Where it stands section of the README](README.md#where-it-stands) has the exact details and is kept up to date.
 
@@ -33,11 +33,11 @@ macOS 27.2: the Intel kernel `xnu-13432.41.4` (build 26B131), with Intel kexts f
 
 ### What is the current blocker?
 
-WindowServer, the process that draws the screen. On real hardware, launchd's attempt to start it fails with errno 2 ("no such file or directory"). The suspected cause is that the macOS 27 kernel is running with a userspace from a different build. That is not confirmed yet. After that come the graphics driver, USB keyboard and mouse, and the installer itself. See [TODO.md](TODO.md).
+WindowServer, the process that draws the screen. On real hardware, launchd's attempt to start it fails with errno 2 ("no such file or directory"). The suspected cause is that the macOS 27 kernel is running with a userspace from a different build. That is not confirmed yet. In QEMU, a separate WindowServer hang and crash are fixed, and recovery is now waiting for a keyboard and mouse. After that come the graphics driver and the installer itself. See [TODO.md](TODO.md).
 
 ### When will it boot to a desktop?
 
-There is no date. Fix WindowServer first, then graphics, then the installer.
+There is no date. Keyboard and mouse input, and WindowServer on real hardware, come first, then graphics, then the installer.
 
 ### What happened to the arm64 translation idea?
 
