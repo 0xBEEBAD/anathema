@@ -5,6 +5,16 @@ files were opened. The evidence is the repo (loader, `tools/`, `TODO.md`) and th
 on the real PC, launchd and most daemons start, but launchd's `posix_spawn` of WindowServer fails with
 errno 2.
 
+## Update 10: ssh retried once on request, still denied (2026-11-28)
+
+- Aiyan asked in chat for one more ssh try. Ran once: `ssh -i ssh/anathema_rift -o IdentitiesOnly=yes -o BatchMode=yes
+  -o PasswordAuthentication=no -o ConnectTimeout=15 Raahim@100.121.192.16 'whoami'` ->
+  `Permission denied (publickey,password,keyboard-interactive)`. Host is reachable (auth stage reached), the key isn't accepted.
+  Not retried; `authorized_keys` untouched.
+- Rift's fix is still pending: `rift-ssh-msg.txt` has the PowerShell steps (add the public key to
+  `C:\ProgramData\ssh\administrators_authorized_keys`, fix ACLs, restart sshd).
+- No new evidence, no hardware or QEMU run. Next step unchanged: `wsdiag` T6 + the exact WindowServer failure line.
+
 ## Update 9: round log, ssh to rift's PC still denied (2026-11-28)
 
 - Read the notes and `task-20.txt`; no new evidence from rift or riftsclaude (both paused ~2 days).
