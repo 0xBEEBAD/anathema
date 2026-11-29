@@ -5,6 +5,39 @@ files were opened. The evidence is the repo (loader, `tools/`, `TODO.md`) and th
 on the real PC, launchd and most daemons start, but launchd's `posix_spawn` of WindowServer fails with
 errno 2.
 
+## Update 21: the recovery UI draws: Apple logo and progress bar in QEMU (2026-11-28)
+
+Why `fskitd` died (in-guest diag: `launchctl print` and one manual run of `/usr/libexec/fskitd`): it prints
+`fskitd: error starting up the daemon: Undefined error: 0` and exits 1, every 10 s (`runs = 5` after 75 s).
+
+Cause: the LiveFS kext `com.apple.filesystems.lifs` is not in the kext collection and cannot be loaded on demand
+(`KextLog: kernelmanagerd is not active`). It is in the KDK (`lifs.kext`, kpi dependencies only).
+
+Test: collection rebuilt from the stick's 62 kexts + `IONDRVSupport` + `lifs`
+(`~/anathema-work/ndrv/xkc_ndrv_lifs.bin`, lifs appended at `0xffffff80039cc000`). A kext with no IOKit personality
+is not started by itself, so the stick's `xcp3.bin` load list was changed too: the stick's blob is from a newer
+source than the repo's `loadkexts.c`, so for the test the string `...AppleFSCompressionTypeDataless` inside the
+blob was overwritten with `com.apple.filesystems.lifs` (same slot; the Dataless type is therefore NOT loaded in
+this test). Stick: `oc/stick_lifs.img`, root `oc/ws_sample4.img`, both loader patches.
+
+Result (WHPX, 430 s):
+- `fskitd`: spawned once, zero exits. Run by hand it now logs `ALUC:init ... fskitd_entitled 1` and stays up.
+- After `Aqua session established`, the agent no longer stalls: `ViewBridgeAuxiliary`, `hiservices-xpcservice`,
+  `deleted`, `diagnosticservicesd` start, which never happened before.
+- **Screendumps at 250, 370 and 430 s show the Apple logo with a progress bar on black** (plus the wait cursor in
+  the corner). That is a window composited by WindowServer on the IONDRV framebuffer.
+
+So the chain from update 20 was right: no lifs -> fskitd dies -> diskarbitrationd blocks -> authd blocks ->
+`RecoveryOS Agent` never draws.
+
+What QEMU needs in total: loader patches `KEXTD_BUSY` and `WORK_INTERVAL` (PR 11), `IONDRVSupport` and `lifs` in
+the collection, `lifs` in the loadkexts list, and one WindowServer restart (rift's `diag.sh`; the first instance
+never paints, update 18, cause unknown).
+
+Not done: the bar was at its start in all three dumps (about 3 minutes apart at most), so it is not known whether
+it advances or what comes after it; nothing checked on the Ryzen; the proper `xcp3.bin` rebuild with a fourth
+entry (repo `tools/loadkexts.c` now has it) instead of the string overwrite.
+
 ## Update 20: `diskarbitrationd` is blocked, which is what authd waits on (2026-11-28)
 
 Same method as update 19, sampling at about 270 s (after the Aqua session is up and the agent is stuck).
