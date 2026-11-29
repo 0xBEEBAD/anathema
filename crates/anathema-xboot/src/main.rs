@@ -35,7 +35,7 @@ mod uefi_app {
         relocate_marker_cave, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
         AMD_SITE_PA, CP2_PA, CPUID_FAMILY_PA, CPUID_MODEL_PA, CPUID_STEPPING_PA, CP_INIT_PA,
         CP_PA, CP_TEXT_INIT_PA, EARLY_VM_PATCHES, FIXED_LOCATOR_PA, KEXTD_BUSY_PATCHES, LOAD_INIT_PA, LOG_PA,
-        MARKER_MAGIC, NOKEXT_PATCHES, TSC_RATIO_SITE_PA, VM_MAP_EXEC_PA,
+        MARKER_MAGIC, NOKEXT_PATCHES, TSC_RATIO_SITE_PA, VM_MAP_EXEC_PA, WORK_INTERVAL_PATCHES,
     };
     use core::arch::asm;
     use uefi::boot::{self, AllocateType, MemoryType};
@@ -798,9 +798,10 @@ mod uefi_app {
                 install_markers(&mark_blob);
             }
             let empty: &[Patch] = &[];
-            let lists: [&[Patch]; 4] = [
+            let lists: [&[Patch]; 5] = [
                 EARLY_VM_PATCHES,
                 KEXTD_BUSY_PATCHES,
+                WORK_INTERVAL_PATCHES,
                 if have_kext { empty } else { NOKEXT_PATCHES },
                 if want_amd_patch { AMD_PATCHES } else { empty },
             ];

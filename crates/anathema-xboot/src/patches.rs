@@ -230,6 +230,17 @@ pub const KEXTD_BUSY_PATCHES: &[Patch] = &[Patch {
     why: "StartIOKitMatching: do not hold the registry root busy waiting for the kext daemon",
 }];
 
+// always applied: work_interval_ctl() asks priv_check_cred(PRIV_WORK_INTERVAL) before creating a work
+// interval. the privilege is normally granted by a MAC policy from the caller's entitlements; with the amfi
+// stand-in nothing grants it, the call returns EPERM, and WindowServer (which does not check) passes the null
+// handle to work_interval_instance_alloc and crashes. the patch replaces that one call with "xor eax, eax".
+pub const WORK_INTERVAL_PATCHES: &[Patch] = &[Patch {
+    va: 0xffff_ff80_0083_9e22,
+    expect: &[0xe8, 0xd9, 0x6d, 0xfb, 0xff],
+    replace: &[0x31, 0xc0, 0x90, 0x90, 0x90],
+    why: "work_interval_ctl: allow creating work intervals without the PRIV_WORK_INTERVAL grant (no amfi to grant it)",
+}];
+
 // always applied: the stock macOS 27 x86_64 kernel runs its early memory reservations before
 // virtual_space_start/end are set (they stay 0), so the first reserved range is mapped at address 0.
 // the stub asks pmap_virtual_space() for the real range first, then continues into the original code.
