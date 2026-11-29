@@ -11,6 +11,8 @@ typedef int (*reg_t)(void *, void *, void *);
 static const char k1[] __attribute__((section(".text"))) = "com.apple.filesystems.tmpfs";
 static const char k2[] __attribute__((section(".text"))) = "com.apple.AppleFSCompression.AppleFSCompressionTypeZlib";
 static const char k3[] __attribute__((section(".text"))) = "com.apple.AppleFSCompression.AppleFSCompressionTypeDataless";
+/* fskitd refuses to start without the LiveFS kext, and diskarbitrationd then blocks waiting for it */
+static const char k4[] __attribute__((section(".text"))) = "com.apple.filesystems.lifs";
 static const char fmt[] __attribute__((section(".text"))) = "anx loadkext %s: %d\n";
 static const char fmt2[] __attribute__((section(".text"))) = "anx sandbox stand-in registered: %d\n";
 static const char nm[] __attribute__((section(".text"))) = "Sandbox";
@@ -49,6 +51,7 @@ void anx_loadkexts(void)
 	one(k1);
 	one(k2);
 	one(k3);
+	one(k4);
 }
 
 __asm__(
