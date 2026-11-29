@@ -1,0 +1,105 @@
+use alloc::vec;
+use alloc::vec::Vec;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AmlCpuScan {
+    pub has_processor: bool,
+    pub pltf_cpus: usize,
+}
+
+/// Computes the byte-sum negation checksum required by ACPI tables.
+pub fn acpi_sum(b: &[u8]) -> u8 {
+    0u8.wrapping_sub(b.iter().fold(0u8, |a, &x| a.wrapping_add(x)))
+}
+
+/// Scans an AML table (DSDT or SSDT) for legacy `Processor` opcodes and `\_SB.PLTF.C0xx` ACPI0007 CPUs.
+pub fn scan_aml_for_cpus(aml: &[u8]) -> AmlCpuScan {
+    if aml.len() <= 36 {
+        return AmlCpuScan {
+            has_processor: false,
+            pltf_cpus: 0,
+        };
+    }
+    let body = &aml[36..];
+    let has_processor = body.windows(2).any(|w| w == [0x5b, 0x83]);
+    let found = body.windows(8).filter(|w| *w == b"ACPI0007").count();
+    let pltf_cpus = if found > 0
+        && body.windows(4).any(|w| w == b"PLTF")
+        && body.windows(4).any(|w| w == b"C000")
+    {
+        found.min(32)
+    } else {
+        0
+    };
+    AmlCpuScan {
+        has_processor,
+        pltf_cpus,
+    }
+}
+
+/// Builds an ACPI SSDT declaring `Processor` aliases (`PR00`..`PRnn`) under `\_SB_` for `\_SB.PLTF.C0xx`.
+pub fn build_amd_cpu_ssdt(threads: usize) -> Vec<u8> {
+    let threads = threads.min(32);
+    let hex = b"0123456789ABCDEF";
+    let mut scope: Vec<u8> = b"\\_SB_".to_vec();
+    for i in 0..threads {
+        scope.extend_from_slice(&[
+            0x5b,
+            0x83,
+            27,
+            b'P',
+            b'R',
+            b'0' + (i / 10) as u8,
+            b'0' + (i % 10) as u8,
+            i as u8,
+            0x10,
+            0x08,
+            0,
+            0,
+            6,
+        ]);
+        scope.extend_from_slice(&[0xa4, b'\\', 0x2f, 3]);
+        scope.extend_from_slice(b"_SB_PLTFC0");
+        scope.extend_from_slice(&[hex[i >> 4], hex[i & 15]]);
+    }
+    let plen = scope.len() + 2;
+    let mut ssdt = vec![0u8; 36];
+    ssdt[..4].copy_from_slice(b"SSDT");
+    ssdt[8] = 2;
+    ssdt[10..16].copy_from_slice(b"ANTHMA");
+    ssdt[16..20].copy_from_slice(b"CPUR");
+    ssdt[24] = 1;
+    ssdt[28..32].copy_from_slice(b"ANTH");
+    ssdt[32] = 1;
+    ssdt.extend_from_slice(&[0x10, 0x40 | (plen & 15) as u8, (plen >> 4) as u8]);
+    ssdt.extend_from_slice(&scope);
+    let l = ssdt.len() as u32;
+    ssdt[4..8].copy_from_slice(&l.to_le_bytes());
+    ssdt[9] = acpi_sum(&ssdt);
+    ssdt
+}
+
+/// Returns a copy of `xsdt` with `table_addr` appended and its length and checksum updated.
+pub fn append_table_to_xsdt(xsdt: &[u8], table_addr: u64) -> Option<Vec<u8>> {
+    if xsdt.len() < 36 || &xsdt[..4] != b"XSDT" {
+        return None;
+    }
+    let mut nx = xsdt.to_vec();
+    nx.extend_from_slice(&table_addr.to_le_bytes());
+    let l = nx.len() as u32;
+    nx[4..8].copy_from_slice(&l.to_le_bytes());
+    nx[9] = 0;
+    nx[9] = acpi_sum(&nx);
+    Some(nx)
+}
+
+/// Updates an ACPI 2.0 RSDP's XSDT address and extended checksum in place.
+pub fn update_rsdp_xsdt(rsdp: &mut [u8], new_xsdt_addr: u64) -> bool {
+    if rsdp.len() < 36 || rsdp[15] < 2 {
+        return false;
+    }
+    rsdp[24..32].copy_from_slice(&new_xsdt_addr.to_le_bytes());
+    rsdp[32] = 0;
+    rsdp[32] = acpi_sum(&rsdp[..36]);
+    true
+}

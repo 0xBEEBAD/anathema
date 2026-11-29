@@ -1,0 +1,186 @@
+use anathema_xboot::boot_data::{
+    align_up, build_fake_system_table, crc32, finalize_boot_args_mmap, init_boot_args, pages,
+    prepare_efi_memory_map, set_boot_args_video, tsc_ratio_from_delta, write_amfi_standin,
+    write_identity_tables_and_gdt, write_runtime_stub,
+};
+use anathema_xboot::macho::{rd32, rd64, KBASE};
+
+#[test]
+fn aligns_pages_computes_crc32_and_clamps_tsc_ratio() {
+    assert_eq!(align_up(0, 4096), 0);
+    assert_eq!(align_up(1, 4096), 4096);
+    assert_eq!(align_up(4096, 4096), 4096);
+    assert_eq!(align_up(4097, 4096), 8192);
+    assert_eq!(pages(0), 0);
+    assert_eq!(pages(1), 1);
+    assert_eq!(pages(4096), 1);
+    assert_eq!(pages(4097), 2);
+
+    // IEEE 802.3 CRC-32 test vector
+    assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
+
+    assert_eq!(tsc_ratio_from_delta(0), 8);
+    assert_eq!(tsc_ratio_from_delta(240_000_000), 24);
+    assert_eq!(tsc_ratio_from_delta(246_000_000), 25);
+    assert_eq!(tsc_ratio_from_delta(10_000_000_000), 80);
+}
+
+#[test]
+fn builds_runtime_stub_amfi_standin_and_fake_system_table() {
+    let rt_va = KBASE + 0x208_0000;
+    let mut rt_page = vec![0xffu8; 0x1000];
+    write_runtime_stub(&mut rt_page, rt_va);
+    assert_eq!(rd64(&rt_page, 0), 0x5652_4553_544e_5552); // "RUNTSERV"
+    assert_eq!(rd32(&rt_page, 8), 0x0002_0000);
+    let table_len = rd32(&rt_page, 12) as usize;
+    assert_eq!(table_len, 24 + 14 * 8);
+    let stored_crc = rd32(&rt_page, 16);
+    let mut check_copy = rt_page[..table_len].to_vec();
+    check_copy[16..20].fill(0);
+    assert_eq!(crc32(&check_copy), stored_crc);
+    for i in 0..14 {
+        assert_eq!(rd64(&rt_page, 24 + i * 8), rt_va + 0x100);
+    }
+    assert_eq!(
+        &rt_page[0x100..0x10b],
+        &[0x48, 0xb8, 0x0e, 0, 0, 0, 0, 0, 0, 0x80, 0xc3]
+    );
+
+    let amfi_va = KBASE + 0x208_1000;
+    let mut amfi_page = vec![0xffu8; 0x1000];
+    write_amfi_standin(&mut amfi_page, amfi_va);
+    for i in 0..256 {
+        assert_eq!(rd64(&amfi_page, i * 8), amfi_va + 0x800);
+    }
+    assert_eq!(&amfi_page[0x800..0x803], &[0x31, 0xc0, 0xc3]);
+
+    // Fake EFI system table
+    let mut src_st = vec![0u8; 120];
+    src_st[0..8].copy_from_slice(&0x5453_5953_2049_4249u64.to_le_bytes()); // "IBI SYST"
+    src_st[12..16].copy_from_slice(&120u32.to_le_bytes());
+    let mut cfg = vec![0u8; 48];
+    cfg[0] = 0xaa;
+    cfg[24] = 0xbb;
+    let fake_st = build_fake_system_table(&src_st, &cfg, 0x150_0000, rt_va);
+    assert_eq!(fake_st.len(), 0x2000);
+    assert_eq!(rd64(&fake_st, 88), rt_va);
+    assert_eq!(rd64(&fake_st, 104), 2);
+    assert_eq!(rd64(&fake_st, 112), 0x150_0800);
+    assert_eq!(fake_st[0x800], 0xaa);
+    assert_eq!(fake_st[0x818], 0xbb);
+    let st_crc = rd32(&fake_st, 16);
+    let mut st_hdr = fake_st[..120].to_vec();
+    st_hdr[16..20].fill(0);
+    assert_eq!(crc32(&st_hdr), st_crc);
+}
+
+#[test]
+fn stages_boot_args_video_and_memory_map() {
+    let long_args = "a".repeat(1500);
+    let mut ba = init_boot_args(
+        &long_args,
+        0x140_0000,
+        0x900,
+        0x10_0000,
+        0x200_0000,
+        KBASE + 0x142_0000,
+        0x142_1000,
+    );
+    assert_eq!(ba.len(), 4096);
+    assert_eq!(u16::from_le_bytes([ba[0], ba[1]]), 1);
+    assert_eq!(u16::from_le_bytes([ba[2], ba[3]]), 2);
+    assert_eq!(ba[4], 64);
+    assert!(ba[8..8 + 1023].iter().all(|&b| b == b'a'));
+    assert_eq!(ba[8 + 1023], 0);
+    assert_eq!(rd32(&ba, 1072), 0x140_0000);
+    assert_eq!(rd32(&ba, 1076), 0x900);
+    assert_eq!(rd32(&ba, 1080), 0x10_0000);
+    assert_eq!(rd32(&ba, 1084), 0x200_0000);
+    assert_eq!(rd32(&ba, 1104), 0x142_1000);
+    assert_eq!(rd64(&ba, 1152), 100_000_000);
+    assert_eq!(rd64(&ba, 1256), KBASE + 0x142_0000);
+
+    // Above-4G or zero framebuffer rejected
+    assert!(!set_boot_args_video(&mut ba, 0, 1024, 1024, 768, true));
+    assert!(!set_boot_args_video(
+        &mut ba,
+        0x1_0000_0000,
+        1024,
+        1024,
+        768,
+        true
+    ));
+    assert!(set_boot_args_video(
+        &mut ba,
+        0xe000_0000,
+        1920,
+        1920,
+        1080,
+        true
+    ));
+    assert_eq!(rd32(&ba, 1048), 0xe000_0000);
+    assert_eq!(rd32(&ba, 1052), 2);
+    assert_eq!(rd32(&ba, 1056), 1920 * 4);
+    assert_eq!(rd32(&ba, 1060), 1920);
+    assert_eq!(rd32(&ba, 1064), 1080);
+    assert_eq!(rd32(&ba, 1068), 32);
+
+    // UEFI memory map sorting and EFI_MEMORY_RUNTIME stripping
+    let desc_size = 48usize;
+    let mut mmap = vec![0u8; 3 * desc_size];
+    let entries = [
+        (0x30_0000u64, (1u64 << 63) | 0x0f),
+        (0x10_0000u64, 0x0f),
+        (0x20_0000u64, (1u64 << 63) | 0x08),
+    ];
+    for (idx, (phys, attr)) in entries.iter().enumerate() {
+        let base = idx * desc_size;
+        mmap[base..base + 4].copy_from_slice(&7u32.to_le_bytes());
+        mmap[base + 8..base + 16].copy_from_slice(&phys.to_le_bytes());
+        mmap[base + 32..base + 40].copy_from_slice(&attr.to_le_bytes());
+    }
+    prepare_efi_memory_map(&mut mmap, desc_size);
+    assert_eq!(rd64(&mmap, 8), 0x10_0000);
+    assert_eq!(rd64(&mmap, desc_size + 8), 0x20_0000);
+    assert_eq!(rd64(&mmap, 2 * desc_size + 8), 0x30_0000);
+    assert_eq!(rd64(&mmap, 32), 0x0f);
+    assert_eq!(rd64(&mmap, desc_size + 32), 0x08);
+    assert_eq!(rd64(&mmap, 2 * desc_size + 32), 0x0f);
+
+    finalize_boot_args_mmap(&mut ba, 0x141_0000, mmap.len() as u32, desc_size as u32, 1, 0x8000_0000);
+    assert_eq!(rd32(&ba, 1032), 0x141_0000);
+    assert_eq!(rd32(&ba, 1036), mmap.len() as u32);
+    assert_eq!(rd32(&ba, 1040), desc_size as u32);
+    assert_eq!(rd32(&ba, 1044), 1);
+    assert_eq!(rd64(&ba, 1144), 0x8000_0000);
+}
+
+#[test]
+fn builds_4gb_identity_page_tables_and_gdt() {
+    let tables_pa = 0x500_0000u64;
+    let mut buf = vec![0xffu8; 7 * 4096];
+    write_identity_tables_and_gdt(&mut buf, tables_pa);
+
+    assert_eq!(rd64(&buf, 0), (tables_pa + 4096) | 3);
+    assert_eq!(rd64(&buf, 8), 0);
+    for g in 0..4u64 {
+        assert_eq!(
+            rd64(&buf, 4096 + g as usize * 8),
+            (tables_pa + 8192 + g * 4096) | 3
+        );
+    }
+    // First and last 2 MiB identity page entries
+    assert_eq!(rd64(&buf, 8192), 0x83);
+    assert_eq!(
+        rd64(&buf, 8192 + 3 * 4096 + 511 * 8),
+        (3 * 0x4000_0000 + 511 * 0x20_0000) | 0x83
+    );
+
+    let gdt_off = 6 * 4096;
+    assert_eq!(rd64(&buf, gdt_off), 0);
+    assert_eq!(rd64(&buf, gdt_off + 8), 0x00cf_9a00_0000_ffff);
+    assert_eq!(rd64(&buf, gdt_off + 16), 0x00cf_9200_0000_ffff);
+    let gdtr_off = gdt_off + 0x40;
+    assert_eq!(u16::from_le_bytes([buf[gdtr_off], buf[gdtr_off + 1]]), 23);
+    assert_eq!(rd64(&buf, gdtr_off + 2), tables_pa + gdt_off as u64);
+}

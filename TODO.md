@@ -21,4 +21,5 @@ Open work, roughly in order. Pick one and say so in `dev-talk`.
 ## Tooling
 - [x] Rust port of `tools/kcbuild.py` (`crates/anathema-kc`).
 - [x] An installer/setup tool (`crates/anathema-setup`) that downloads KDKs, links `xkc.bin`, and writes the `anathema-xboot` ESP on Windows (full root/payload image staging stays in `tools/`).
+- [x] Unit tests for the `anathema-xboot` loader (`crates/anathema-xboot`).
 - [ ] Faster test loop: parallel emulator runs, disk snapshots.
