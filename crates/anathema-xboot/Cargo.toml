@@ -4,5 +4,13 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 
-[dependencies]
+[lib]
+name = "anathema_xboot"
+path = "src/lib.rs"
+
+[[bin]]
+name = "anathema-xboot"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "uefi")'.dependencies]
 uefi = { version = "0.35", features = ["alloc", "global_allocator", "panic_handler"] }

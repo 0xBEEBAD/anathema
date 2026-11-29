@@ -168,9 +168,10 @@ pub fn prepare_esp_image(
 /// Run all available workspace test suites.
 pub fn run_test_suites(repo_root: &Path, efi_path: Option<&Path>) -> Vec<StepResult> {
     let mut results = Vec::new();
-    let cross_suites: [(&str, &[&str]); 3] = [
+    let cross_suites: [(&str, &[&str]); 4] = [
         ("anathema-media tests", &["test", "-p", "anathema-media"]),
         ("anathema-kc tests", &["test", "-p", "anathema-kc"]),
+        ("anathema-xboot tests", &["test", "-p", "anathema-xboot"]),
         ("anathema-test self tests", &["test", "-p", "anathema-test", "--lib", "--test", "report_and_qemu"]),
     ];
     for (name, args) in cross_suites {

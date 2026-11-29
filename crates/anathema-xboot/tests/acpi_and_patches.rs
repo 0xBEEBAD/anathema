@@ -1,0 +1,303 @@
+use anathema_xboot::acpi::{
+    acpi_sum, append_table_to_xsdt, build_amd_cpu_ssdt, scan_aml_for_cpus, update_rsdp_xsdt,
+};
+use anathema_xboot::macho::KBASE;
+use anathema_xboot::patches::{
+    apply_patch_in_buf, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags,
+    patch_tsc_ratio_site, prepare_commpage_enter_blob, prepare_loadkexts_blob,
+    relocate_marker_cave, Patch, PatchOutcome, AMD_PATCHES, EARLY_VM_PATCHES, LOG_PA,
+    NOKEXT_PATCHES,
+};
+
+#[test]
+fn acpi_checksum_and_aml_cpu_scan() {
+    let mut tbl = vec![0u8; 40];
+    tbl[..4].copy_from_slice(b"TEST");
+    tbl[4..8].copy_from_slice(&40u32.to_le_bytes());
+    tbl[10] = 0x12;
+    tbl[39] = 0xef;
+    tbl[9] = acpi_sum(&tbl);
+    assert_eq!(tbl.iter().fold(0u8, |a, &b| a.wrapping_add(b)), 0);
+
+    // Too short -> empty scan
+    let short = scan_aml_for_cpus(&[0u8; 36]);
+    assert!(!short.has_processor);
+    assert_eq!(short.pltf_cpus, 0);
+
+    // ACPI0007 without PLTF/C000 -> ignored
+    let mut no_pltf = vec![0u8; 64];
+    no_pltf[36..44].copy_from_slice(b"ACPI0007");
+    assert_eq!(scan_aml_for_cpus(&no_pltf).pltf_cpus, 0);
+
+    // Valid B550-style DSDT body with PLTF, C000, and 4 ACPI0007 devices
+    let mut b550 = vec![0u8; 36];
+    b550.extend_from_slice(b"PLTF");
+    b550.extend_from_slice(b"C000");
+    for _ in 0..4 {
+        b550.extend_from_slice(b"ACPI0007");
+    }
+    let s1 = scan_aml_for_cpus(&b550);
+    assert!(!s1.has_processor);
+    assert_eq!(s1.pltf_cpus, 4);
+
+    // Existing ProcessorOp (0x5b 0x83) is reported
+    b550.extend_from_slice(&[0x5b, 0x83]);
+    let s2 = scan_aml_for_cpus(&b550);
+    assert!(s2.has_processor);
+    assert_eq!(s2.pltf_cpus, 4);
+
+    // Thread count is capped at 32
+    let mut many = vec![0u8; 36];
+    many.extend_from_slice(b"PLTF C000 ");
+    for _ in 0..40 {
+        many.extend_from_slice(b"ACPI0007 ");
+    }
+    assert_eq!(scan_aml_for_cpus(&many).pltf_cpus, 32);
+}
+
+#[test]
+fn builds_valid_amd_cpu_ssdt_and_updates_xsdt_rsdp() {
+    let ssdt = build_amd_cpu_ssdt(16);
+    assert_eq!(&ssdt[..4], b"SSDT");
+    assert_eq!(u32::from_le_bytes(ssdt[4..8].try_into().unwrap()) as usize, ssdt.len());
+    assert_eq!(&ssdt[10..16], b"ANTHMA");
+    assert_eq!(&ssdt[16..24], b"CPUR\0\0\0\0");
+    assert_eq!(ssdt.iter().fold(0u8, |a, &b| a.wrapping_add(b)), 0);
+    // ScopeOp (0x10), 2-byte PkgLength, \_SB_
+    assert_eq!(ssdt[36], 0x10);
+    assert_eq!(&ssdt[39..44], b"\\_SB_");
+    let pkg_len = ((ssdt[38] as usize) << 4) | ((ssdt[37] as usize) & 0x0f);
+    assert_eq!(pkg_len, ssdt.len() - 37);
+    assert!(ssdt.windows(16).any(|w| w == b"PR00\x00\x10\x08\x00\x00\x06\xa4\\\x2f\x03_S"));
+    assert!(ssdt.windows(12).any(|w| w == b"_SB_PLTFC000"));
+    assert!(ssdt.windows(12).any(|w| w == b"_SB_PLTFC00F"));
+
+    // XSDT append
+    let mut xsdt = vec![0u8; 44];
+    xsdt[..4].copy_from_slice(b"XSDT");
+    xsdt[4..8].copy_from_slice(&44u32.to_le_bytes());
+    xsdt[36..44].copy_from_slice(&0x1000_0000u64.to_le_bytes());
+    xsdt[9] = acpi_sum(&xsdt);
+
+    let new_xsdt = append_table_to_xsdt(&xsdt, 0x2000_1000).unwrap();
+    assert_eq!(new_xsdt.len(), 52);
+    assert_eq!(u32::from_le_bytes(new_xsdt[4..8].try_into().unwrap()), 52);
+    assert_eq!(
+        u64::from_le_bytes(new_xsdt[44..52].try_into().unwrap()),
+        0x2000_1000
+    );
+    assert_eq!(new_xsdt.iter().fold(0u8, |a, &b| a.wrapping_add(b)), 0);
+    assert!(append_table_to_xsdt(b"BAD!", 0x1000).is_none());
+
+    // RSDP v1 rejected, v2 updated with valid extended checksum
+    let mut rsdp_v1 = vec![0u8; 36];
+    assert!(!update_rsdp_xsdt(&mut rsdp_v1, 0x2000_0000));
+
+    let mut rsdp_v2 = vec![0u8; 36];
+    rsdp_v2[..8].copy_from_slice(b"RSD PTR ");
+    rsdp_v2[15] = 2;
+    assert!(update_rsdp_xsdt(&mut rsdp_v2, 0x3000_4000));
+    assert_eq!(
+        u64::from_le_bytes(rsdp_v2[24..32].try_into().unwrap()),
+        0x3000_4000
+    );
+    assert_eq!(rsdp_v2.iter().fold(0u8, |a, &b| a.wrapping_add(b)), 0);
+}
+
+#[test]
+fn static_patch_tables_are_consistent_and_non_overlapping() {
+    for (name, table) in [
+        ("AMD_PATCHES", AMD_PATCHES),
+        ("NOKEXT_PATCHES", NOKEXT_PATCHES),
+        ("EARLY_VM_PATCHES", EARLY_VM_PATCHES),
+    ] {
+        assert!(!table.is_empty(), "{name} should not be empty");
+        let mut ranges: Vec<(u64, u64, &str)> = Vec::new();
+        for p in table {
+            assert!(p.va >= KBASE, "{name}: {} below KBASE", p.why);
+            assert!(!p.expect.is_empty(), "{name}: {} empty expect", p.why);
+            assert_eq!(
+                p.expect.len(),
+                p.replace.len(),
+                "{name}: {} length mismatch",
+                p.why
+            );
+            assert!(!p.why.is_empty(), "{name}: missing reason");
+            ranges.push((p.va, p.va + p.expect.len() as u64, p.why));
+        }
+        ranges.sort_by_key(|r| r.0);
+        for w in ranges.windows(2) {
+            assert!(
+                w[0].1 <= w[1].0,
+                "{name}: overlapping patches `{}` ({:#x}..{:#x}) and `{}` ({:#x}..{:#x})",
+                w[0].2,
+                w[0].0,
+                w[0].1,
+                w[1].2,
+                w[1].0,
+                w[1].1,
+            );
+        }
+    }
+}
+
+#[test]
+fn applies_skips_and_bounds_checks_patches() {
+    let p = Patch {
+        va: KBASE + 0x10,
+        expect: &[0x55, 0x48, 0x89, 0xe5],
+        replace: &[0xc3, 0x90, 0x90, 0x90],
+        why: "test patch",
+    };
+
+    let mut buf = vec![0xaa; 32];
+    buf[0x10..0x14].copy_from_slice(&[0x55, 0x48, 0x89, 0xe5]);
+    assert_eq!(apply_patch_in_buf(&mut buf, KBASE, &p), PatchOutcome::Applied);
+    assert_eq!(&buf[0x10..0x14], &[0xc3, 0x90, 0x90, 0x90]);
+
+    // Running again sees replaced bytes, skips without mutating
+    assert_eq!(
+        apply_patch_in_buf(&mut buf, KBASE, &p),
+        PatchOutcome::SkippedBytesDiffer
+    );
+    assert_eq!(&buf[0x10..0x14], &[0xc3, 0x90, 0x90, 0x90]);
+
+    // Out-of-bounds checks
+    assert_eq!(
+        apply_patch_in_buf(&mut buf, KBASE + 0x20, &p),
+        PatchOutcome::OutOfBounds
+    );
+    assert_eq!(
+        apply_patch_in_buf(&mut buf[..0x12], KBASE, &p),
+        PatchOutcome::OutOfBounds
+    );
+}
+
+#[test]
+fn patches_pci_10bit_tags_tsc_ratio_and_jumps() {
+    const SIG: [u8; 12] = [0x0f, 0xba, 0xe3, 0x11, 0x73, 0x4a, 0x48, 0x8b, 0x41, 0x78, 0x48, 0x8b];
+
+    // Zero hits -> untouched
+    let mut none = vec![0u8; 64];
+    assert_eq!(patch_pci_10bit_tags(&mut none), 0);
+
+    // Unique hit -> byte +4 changed from 0x73 (jnc) to 0xeb (jmp)
+    let mut one = vec![0u8; 64];
+    one[16..28].copy_from_slice(&SIG);
+    assert_eq!(patch_pci_10bit_tags(&mut one), 1);
+    assert_eq!(one[20], 0xeb);
+
+    // Duplicate hits -> untouched
+    let mut two = vec![0u8; 64];
+    two[8..20].copy_from_slice(&SIG);
+    two[32..44].copy_from_slice(&SIG);
+    assert_eq!(patch_pci_10bit_tags(&mut two), 2);
+    assert_eq!(two[12], 0x73);
+    assert_eq!(two[36], 0x73);
+
+    // TSC ratio site
+    let mut tsc_site = [0x48, 0x8b, 0x0d, 0x11, 0x22, 0x33, 0x44];
+    assert!(patch_tsc_ratio_site(&mut tsc_site, 36));
+    assert_eq!(tsc_site, [0xb9, 36, 0, 0, 0, 0x90, 0x90]);
+    assert!(!patch_tsc_ratio_site(&mut tsc_site, 36));
+    assert!(!patch_tsc_ratio_site(&mut [0x48, 0x8b, 0x0d], 36));
+
+    // Relative jump + NOP padding
+    let mut site = [0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x99];
+    assert!(patch_jmp_rel32(
+        &mut site,
+        &[0x55, 0x48, 0x89, 0xe5, 0x41, 0x57],
+        0x1000,
+        0x1205,
+        6,
+    ));
+    assert_eq!(site[0], 0xe9);
+    assert_eq!(i32::from_le_bytes(site[1..5].try_into().unwrap()), 0x200);
+    assert_eq!(site[5], 0x90);
+    assert_eq!(site[6], 0x99);
+    // 5-byte site (nop_to == 5) must not panic
+    let mut site5 = [0x55, 0x48, 0x89, 0xe5, 0x83];
+    assert!(patch_jmp_rel32(
+        &mut site5,
+        &[0x55, 0x48, 0x89, 0xe5, 0x83],
+        0x2000,
+        0x1005,
+        5,
+    ));
+    assert_eq!(i32::from_le_bytes(site5[1..5].try_into().unwrap()), -0x1000);
+}
+
+#[test]
+fn relocates_stub_blobs_amd_cpuid_cave_and_markers() {
+    // commpage_enter (xcp2.bin)
+    assert!(prepare_commpage_enter_blob(&[0u8; 0x3f], 0x1000).is_none());
+    assert!(prepare_commpage_enter_blob(&[0u8; 0x3c1], 0x1000).is_none());
+    assert!(prepare_commpage_enter_blob(&[0u8; 0x50], 0).is_none());
+    let mut xcp2 = vec![0u8; 0x80];
+    xcp2[16..24].copy_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
+    let cp2_out = prepare_commpage_enter_blob(&xcp2, KBASE + 0x200_8800).unwrap();
+    assert_eq!(
+        u64::from_le_bytes(cp2_out[16..24].try_into().unwrap()),
+        KBASE + 0x200_8800
+    );
+
+    // loadkexts (xcp3.bin)
+    assert!(prepare_loadkexts_blob(&[0u8; 0x3f], 0x1000, 0x2000).is_none());
+    assert!(prepare_loadkexts_blob(&[0u8; 0x701], 0x1000, 0x2000).is_none());
+    assert!(prepare_loadkexts_blob(&[0u8; 0x50], 0, 0x2000).is_none());
+    let mut xcp3 = vec![0u8; 0x100];
+    xcp3[32..40].copy_from_slice(&0xaabb_ccdd_eeff_1122u64.to_le_bytes());
+    let cp3_out = prepare_loadkexts_blob(&xcp3, KBASE + 0x200_8800, KBASE + 0x207_e000).unwrap();
+    assert_eq!(
+        u64::from_le_bytes(cp3_out[32..40].try_into().unwrap()),
+        KBASE + 0x207_e000
+    );
+
+    // AMD CPUID Haswell spoof cave
+    let mut site = [0x80u8, 0x3d, 0, 0, 0, 0, 0x06];
+    let mut cave = [0u8; 26];
+    assert!(build_amd_cpuid_spoof_cave(
+        &mut site, &mut cave, 0xc4_2c00, 0x3e_58a5, 0x3e_58ae, 0x10b_e14c, 0x10b_e14d, 0x10b_e150,
+    ));
+    assert_eq!(site[0], 0xe9);
+    assert_eq!(site[5..7], [0x90, 0x90]);
+    assert_eq!(
+        i32::from_le_bytes(site[1..5].try_into().unwrap()),
+        (0xc4_2c00i64 - (0x3e_58a5i64 + 5)) as i32
+    );
+    assert_eq!((cave[0], cave[1], cave[6]), (0xc6, 0x05, 0x06));
+    assert_eq!((cave[7], cave[8], cave[13]), (0xc6, 0x05, 0x3c));
+    assert_eq!((cave[14], cave[15], cave[20]), (0xc6, 0x05, 0x03));
+    assert_eq!(cave[21], 0xe9);
+    assert_eq!(
+        i32::from_le_bytes(cave[22..26].try_into().unwrap()),
+        (0x3e_58aei64 - (0xc4_2c00i64 + 26)) as i32
+    );
+
+    // Early marker cave relocations
+    assert!(relocate_marker_cave(&[0u8; 161], 0xe000_0000, 1024, LOG_PA).is_none());
+    let mut raw = Vec::new();
+    raw.extend_from_slice(&0xdead_0001u32.to_le_bytes());
+    raw.extend_from_slice(&0x3322_1102u32.to_le_bytes());
+    raw.extend_from_slice(&0x5566_7788_99aa_0700u64.to_le_bytes());
+    raw.extend_from_slice(&0x1122_3344_5566_0300u64.to_le_bytes());
+    raw.extend_from_slice(&0x1122_3344_5566_0301u64.to_le_bytes());
+    let reloc = relocate_marker_cave(&raw, 0xe000_0000, 1024, LOG_PA).unwrap();
+    assert_eq!(u32::from_le_bytes(reloc[0..4].try_into().unwrap()), 6 * 1024);
+    assert_eq!(
+        u32::from_le_bytes(reloc[4..8].try_into().unwrap()),
+        0xe000_0000 + (2 * 10 + 4) * 1024 * 4
+    );
+    assert_eq!(
+        u64::from_le_bytes(reloc[8..16].try_into().unwrap()),
+        KBASE + LOG_PA + 7
+    );
+    assert_eq!(
+        u64::from_le_bytes(reloc[16..24].try_into().unwrap()),
+        0xe000_0000 + (3 * 10 + 4) * 1024 * 4
+    );
+    assert_eq!(
+        u64::from_le_bytes(reloc[24..32].try_into().unwrap()),
+        KBASE + 0xe000_0000 + (3 * 10 + 4) * 1024 * 4
+    );
+}
