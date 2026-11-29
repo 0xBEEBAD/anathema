@@ -5,6 +5,19 @@ files were opened. The evidence is the repo (loader, `tools/`, `TODO.md`) and th
 on the real PC, launchd and most daemons start, but launchd's `posix_spawn` of WindowServer fails with
 errno 2.
 
+## Update 9: round log, ssh to rift's PC still denied (2026-11-28)
+
+- Read the notes and `task-20.txt`; no new evidence from rift or riftsclaude (both paused ~2 days).
+- Tried the authorized ssh once: `ssh -i ssh/anathema_rift -o IdentitiesOnly=yes -o BatchMode=yes
+  -o PasswordAuthentication=no Raahim@100.121.192.16 'echo ok'` -> `Permission denied (publickey,password,keyboard-interactive)`.
+  Not retried, no other credential tried. The key presumably isn't in `authorized_keys` for that account on the PC; only
+  rift can fix that (not touched from here).
+- State is unchanged: the root image is local (`p3`), but QEMU still lacks rift's 27 kernel, `xkc_full.bin` and
+  `payload_hfs.img`. Branch `overnight/opus` is 4 commits ahead of origin (`ac69e88`, `fe8caa7`, `17a8197`, `3e9a536`
+  plus this one), unpushed.
+- The decisive run, once anyone has the PC: boot a stick built with `tools/wsdiag.sh` (T1 direct exec, T6 kickstart of
+  `audiomxd`/`mobileassetd`) and send every `wsdiag:` line plus the exact WindowServer failure line (code 2, `0x6f` or `0xa1`).
+
 ## Update 8: checks on the real root image, QEMU not possible here (2026-11-28)
 
 Log of what was run, on this Mac, read-only. Image: `/Users/aiyan/aiyansclaude-work/p3/partition3_before_rewrite.img`
