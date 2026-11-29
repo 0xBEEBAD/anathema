@@ -5,6 +5,26 @@ files were opened. The evidence is the repo (loader, `tools/`, `TODO.md`) and th
 on the real PC, launchd and most daemons start, but launchd's `posix_spawn` of WindowServer fails with
 errno 2.
 
+## Update 20: `diskarbitrationd` is blocked, which is what authd waits on (2026-11-28)
+
+Same method as update 19, sampling at about 270 s (after the Aqua session is up and the agent is stuck).
+
+- Mounts at that time: `/` = `disk2s1`, `/System/Volumes/Preboot` = `disk2s2`, `/System/Volumes/VM` = `disk2s3`,
+  tmpfs on `/System/Volumes/Data` and `/Volumes`. So Preboot is mounted (its contents were not captured; the
+  listing was cut off by the script's own `head`).
+- **`diskarbitrationd`:** main thread in `sigsuspend`; its two other threads are both in
+  `_dlock_wait` -> `__ulock_wait` under the same two diskarbitrationd frames (`+0x1aa96`, `+0x17522`). Both wait on
+  the same libdispatch lock and no thread in the process is running to release it. The daemon is not serving requests.
+- **`authd`:** unchanged from update 19, `semaphore_wait_trap` on its XPC queue.
+
+So the chain is: `RecoveryOS Agent` -> `AuthorizationCopyPreloginUserDatabase` -> `authd` waits on a semaphore ->
+(inferred) a DiskArbitration request -> `diskarbitrationd` blocked on a lock. What diskarbitrationd itself waits
+for is not established. The standing suspect is `fskitd`, which exits with status 1 about every 10 s for the
+whole boot; whether diskarbitrationd's blocked call goes to FSKit was not checked (no symbols for those frames).
+
+Next: find why `fskitd` exits 1 (its own error output), and symbolize diskarbitrationd `+0x17522` / `+0x1aa96`
+(DiskArbitration is open source) to confirm what the lock is.
+
 ## Update 19: what the recovery UI waits on (`sample` from inside the guest) (2026-11-28)
 
 Method: `/usr/bin/sample` exists on the recovery root and works. `tools/diag_sample.sh` replaces rift's `diag.sh`
