@@ -5,6 +5,30 @@ files were opened. The evidence is the repo (loader, `tools/`, `TODO.md`) and th
 on the real PC, launchd and most daemons start, but launchd's `posix_spawn` of WindowServer fails with
 errno 2.
 
+## Update 13: correction to update 12, and the IONDRVSupport experiment (2026-11-28)
+
+**Update 12 was wrong about the stick.** `tools/kc-roots.txt` is stale. The collection the stick actually boots
+(`anathema/xkc.bin` on `stick71.img`, identical to rift's `~/anathema-work/xkc_full.bin`, 62 kexts per
+`xkc_full.map`) already contains `IOGraphicsFamily`, `IOAcceleratorFamily2`, `AppleGraphicsDeviceControl`,
+`AppleGPUWrangler` and NullMoth's `NVRM`, `NVRMFB`, `NVAccel`, `NVRMAGDC`. The log shows them starting
+(`IOG flags`, `NVRM-agdc: loaded; idle until sysctl debug.nvrmfb_agdc=1`). What it lacks is `IONDRVSupport`, so
+the only framebuffer driver is `NVRMFB`, which needs an NVIDIA card. QEMU's `-vga std` has none, so "no display
+in QEMU" is expected and says nothing about the Ryzen, which has the card.
+
+Experiment (QEMU, nothing of rift's overwritten):
+- Rebuilt the collection with `kcbuild.py` using the 62 ids from `xkc_full.map` as roots and `mkkc.sh`'s options,
+  output to `~/anathema-work/ndrv/`. Control build `repro.bin` is byte-identical to `xkc_full.bin`, so the recipe is
+  right. `xkc_ndrv.bin` adds `com.apple.iokit.IONDRVSupport`, appended at `0xffffff80039c0000` (no other kext moves).
+- `oc/stick_ndrv.img` = copy of `stick71.img` with that file as `anathema/xkc.bin`. Booted with `ws_control.img`.
+- Result: **no change.** WindowServer spawns, survives SIGTERM and SIGKILL, launchd abandons it; the screendump
+  is still the frozen early console. No `IONDRV` line in the log (the driver is normally silent, so whether
+  `IONDRVFramebuffer` attached to the std VGA device is unknown).
+
+So a missing generic framebuffer is not shown to be the cause of the hang, and the hang itself is still unlocated.
+Next: get the kernel stack of the stuck WindowServer thread (QEMU gdb stub; rift's `~/anathema-work/gdb*.txt` show
+that workflow exists), which names the wait directly. For the Ryzen the open question is unchanged: the exact
+launchd line on real hardware, since QEMU never shows the errno 2.
+
 ## Update 12: ssh works; patched root built in place, QEMU on the PC does NOT reproduce errno 2 (2026-11-28, night)
 
 ssh to rift's PC works (key `ssh/raahims-pc`, user `Raahim Syed`). Rift authorized it for anathema work only.
@@ -47,7 +71,7 @@ READY-FOR-STICK (rift decides; I did not touch the stick). Fastest, smallest: wr
    (it then isn't the conclave key either, since the patched WindowServer is no longer a conclave host; audiomxd still is). Send the launchd lines.
 `tools/wsdiag.sh` can't be installed offline (needs a file of more than 82 bytes), so it stays unused unless a helper stage exists.
 
-## Update 12: the kext collection has no graphics stack (2026-11-28)
+## Update 12: the kext collection has no graphics stack (2026-11-28) (wrong for the real stick, see update 13)
 
 Follow-up to update 11, repo and PC read-only.
 
