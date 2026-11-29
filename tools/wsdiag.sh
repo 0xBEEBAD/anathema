@@ -80,4 +80,14 @@ echo "wsdiag: T4 kickstart the real job"
 $L kickstart -k system/com.apple.WindowServer 2>&1 | /usr/bin/head -3
 /bin/sleep 10
 $L print system/com.apple.WindowServer 2>&1 | /usr/bin/grep -E 'state|last exit|errno|pid' | /usr/bin/head -6
+# T6: the decisive conclave test. audiomxd and mobileassetd carry the same com.apple.private.exclaves.conclave-host
+# entitlement as WindowServer, and audiomxd had _Conclave stripped the same way. They are on demand (no RunAtLoad),
+# so kickstart them. audiomxd failing with the same errno 2 = conclave-host + strip is the cause; both running =
+# exonerated.
+for j in com.apple.audiomxd com.apple.mobileassetd; do
+	echo "wsdiag: T6 kickstart $j"
+	$L kickstart -k system/$j 2>&1 | /usr/bin/head -3
+	/bin/sleep 8
+	$L print system/$j 2>&1 | /usr/bin/grep -E 'state|last exit|errno|pid' | /usr/bin/head -6
+done
 echo "wsdiag: done"
