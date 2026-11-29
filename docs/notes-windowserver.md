@@ -46,11 +46,25 @@ not in `dl2`, which holds the Tahoe installer only). QEMU itself exists (`/opt/h
 Step 3, `tools/ws_neutralize_conclave.py`: run on a copy of the extracted `ws.bin` (in `p3/`). Result: 2
 occurrences renamed (the XML and DER entitlements), exactly 2 bytes differ, output is still a thin x86_64 Mach-O,
 and `codesign -d --entitlements` on the copy no longer lists `conclave-host`. The script works; no bug found. It
-can't tell us whether the spawn error changes without a boot. Caveat: the code-signature hash no longer matches
-(fine only while AMFI is stubbed, verify per boot).
+can't tell us whether the spawn error changes without a boot. Caveat: `codesign -v` on the copy now says `invalid signature (code or signature have been modified)`. The kernel's own
+code-signing validation (`cs_validate_csblob`, not AMFI; verify for xnu-13432) may reject it at exec, e.g. with `EBADEXEC`,
+whether or not conclave matters, so a changed error from this copy proves nothing alone. The cleaner experiment is the
+ad hoc re-sign control/test pair in update 6.
 
 Tool fix: `tools/rundisk2.sh` hard-coded Debian OVMF paths; it now falls back to Homebrew's edk2 firmware
 (`bash -n` only; not run).
+
+Boot artifacts: none. Remounted read-only: that image is pre-boot (no `private/var/log`; the only files newer than the
+24 Nov plist patch are `usr/local/bin/diag.sh` and `mountpayload.sh`, `audiomxd.plist` and the two `com.anathema.*`
+plists). `diag.sh` is `sleep 45; launchctl kickstart -k system/com.apple.WindowServer` (rift's, not copied).
+So the errno 2 shows up when WindowServer is kickstarted; WindowServer, `audiomxd` and `mobileassetd` are all
+on demand (no `RunAtLoad`; `mobileassetd` has `KeepAlive PathState`). "Does audiomxd run?" therefore has no passive
+answer: it must be kickstarted. `tools/wsdiag.sh` T6 (new, untested) does that for `audiomxd` and `mobileassetd`.
+
+QEMU, exact needs: the root is now local (`p3`), so `final.img` is no longer required, only rift's 27 kernel
+(`~/anathema-work/x86k/kernel`), `xkc_full.bin` and `payload_hfs.img` for `mkdisk4.sh`. They are Apple-derived and
+rift's to move; nothing to download. `finalize.sh` / `mkdisk4.sh` assume Linux (`sgdisk`, `/mnt/e`), so they'd need
+adapting (unverified).
 
 Best next step: the `audiomxd` question above, then the exact failure line. Both are read-only on a log.
 
