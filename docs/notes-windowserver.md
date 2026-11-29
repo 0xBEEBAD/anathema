@@ -5,6 +5,34 @@ files were opened. The evidence is the repo (loader, `tools/`, `TODO.md`) and th
 on the real PC, launchd and most daemons start, but launchd's `posix_spawn` of WindowServer fails with
 errno 2.
 
+## Update 11: in QEMU WindowServer spawns; it then hangs in the kernel with no framebuffer (2026-11-28)
+
+First runs on rift's PC (ssh works with the `raahims-pc` key and user `"Raahim Syed"`; the `anathema_rift` key and
+user `Raahim` in updates 9 and 10 were the wrong pair). QEMU/WHPX, `stick71.img` + a root disk, serial to a file.
+
+- **The errno 2 does not reproduce in QEMU.** Three boots (rift's `stick71.log` from 27 Nov, `oc/ws_patched.img`
+  with the renamed conclave-host entitlement, `oc/ws_control.img`) all log
+  `Successfully spawned WindowServer[N] because ipc (mach)`. No `posix_spawn(`, `access(` or
+  `Unable to verify trusted spawn` line names WindowServer. The only `access(..., X_OK) failed with errno 2` line in
+  these logs is `com.apple.cmio.registerassistantservice` (that file is really absent). Whether the Ryzen report was
+  this line misread, or a hardware-only difference, is open (verify with the real stick's log).
+- **Patched and control behave the same**, so the conclave-host entitlement is not what decides the outcome in QEMU.
+- **WindowServer then hangs and cannot be killed.** About 50 s after the spawn, `diag.sh`'s `kickstart -k` sends
+  SIGTERM; launchd logs `Service did not exit 5 seconds after SIGTERM. Sending SIGKILL.`, then
+  `Service did not exit 9 seconds after SIGKILL`, `service is still not a zombie, abandoning`. A process that
+  survives SIGKILL is blocked uninterruptibly inside the kernel. The respawned instance does the same.
+- **Nothing is drawn.** QEMU `screendump` at 110 s and 170 s is byte-identical: the early kernel text console,
+  frozen at `kdp_core zlib memory` (1.9 s). The serial log has no `IOFramebuffer`, `IONDRV`, `IOGraphics` or
+  `IODisplay` line at all (only `IOSurfaceRoot`). Inferred, not proven: no framebuffer driver attaches to the
+  boot GOP framebuffer, and WindowServer blocks in an IOKit call waiting for a display.
+- WindowServer's own messages are lost: `failed lookup: name = com.apple.logd ... requestor = WindowServer`.
+
+Next, in order: (1) check the kext collection for `IOGraphicsFamily` + `IONDRVSupport` and whether the loader
+publishes the boot framebuffer (`boot_args.Video`, the `AAPL,boot-display` / IONDRV device-tree bits) so
+`IONDRVFramebuffer` can match; (2) get WindowServer's stderr (run logd, or a wrapper that redirects fd 2 to
+`/dev/console`); (3) find where pid N sleeps (kernel stack via the QEMU gdb stub, or `spindump`-style sampling from
+`diag.sh` before the kickstart). `tools/qemu_runroot_shot.ps1` is the run script with the two screendumps.
+
 ## Update 10: ssh retried once on request, still denied (2026-11-28)
 
 - Aiyan asked in chat for one more ssh try. Ran once: `ssh -i ssh/anathema_rift -o IdentitiesOnly=yes -o BatchMode=yes
