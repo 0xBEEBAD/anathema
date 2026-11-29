@@ -47,6 +47,30 @@ READY-FOR-STICK (rift decides; I did not touch the stick). Fastest, smallest: wr
    (it then isn't the conclave key either, since the patched WindowServer is no longer a conclave host; audiomxd still is). Send the launchd lines.
 `tools/wsdiag.sh` can't be installed offline (needs a file of more than 82 bytes), so it stays unused unless a helper stage exists.
 
+## Update 12: the kext collection has no graphics stack (2026-11-28)
+
+Follow-up to update 11, repo and PC read-only.
+
+- `tools/kc-roots.txt` lists 48 kexts and none of them is graphics: no `IOGraphicsFamily`, `IONDRVSupport`,
+  `IOAcceleratorFamily2` or any GPU driver. `tools/loadkexts.c` loads three more at runtime (`tmpfs` and the two
+  `AppleFSCompression` types), also none graphics. The QEMU serial log has no `NVDA`/`nvidia`/`IOFramebuffer` line.
+  So no `IOFramebuffer` object can exist on this boot, in QEMU or on the Ryzen, and a WindowServer that does spawn
+  has no display to open. This matches the open `TODO.md` item "Graphics. A framebuffer driver and then the NVIDIA driver".
+- The kexts are available: rift's WSL tree has `IOGraphicsFamily.kext` and `IONDRVSupport.kext` in `~/kdk`, `~/kdk2`
+  and `~/kdk3` (`kdk3` also has `AppleParavirtGPU.kext`).
+- Not checked: whether the loader fills `boot_args.Video` from GOP in the form `IONDRVFramebuffer` needs, and
+  whether the payload's NVIDIA kernel driver is loaded by anything (nothing in `tools/` loads it).
+
+Proposed next experiment (QEMU only, one KC rebuild): add `com.apple.iokit.IOGraphicsFamily` and
+`com.apple.iokit.IONDRVSupport` to `tools/kc-roots.txt`, rebuild with `mkkc.sh`, boot with
+`tools/qemu_runroot_shot.ps1`, and look for `IONDRVFramebuffer` in the log and a changed screendump. If the
+framebuffer attaches and WindowServer still hangs, take its kernel stack with the QEMU gdb stub.
+
+On the external proposal (written against updates 1 to 7): its Stage 0 check is now done for QEMU (the line is a
+successful spawn, so branches A to D have nothing to explain there). Its `mountpayload.sh` point (the probe list skips
+`/dev/disk1s2`, where a stick lands on a PC with an internal disk) and the CodeDirectory slot-hash point about
+`ws_neutralize_conclave.py` are both valid; the first matters on real hardware, the second is moot while the spawn succeeds.
+
 ## Update 11: in QEMU WindowServer spawns; it then hangs in the kernel with no framebuffer (2026-11-28)
 
 First runs on rift's PC (ssh works with the `raahims-pc` key and user `"Raahim Syed"`; the `anathema_rift` key and
