@@ -5,6 +5,38 @@ files were opened. The evidence is the repo (loader, `tools/`, `TODO.md`) and th
 on the real PC, launchd and most daemons start, but launchd's `posix_spawn` of WindowServer fails with
 errno 2.
 
+## Update 17: WindowServer runs and takes the display in QEMU (2026-11-28)
+
+The crash from update 16, located (`tools/wsstack/trace_crash_regs.sh`, `dsc_sym.py`):
+- Saved user state of the faulting thread, read in the kernel at `exception_triage`: current thread is
+  `%gs:0x10`, its saved state pointer is thread `+0x98`, RIP at index 23 of the 64-bit state. Both crashes are
+  WindowServer, RIP `0x7ff804a7fda5`, instruction `mov 0x10(%rbx),%ecx` with `rbx = 0`.
+- The bytes at RIP match the root's shared cache at file offset `0x740d6e`, so the slide is `0x433f000` and the
+  function is `work_interval_instance_alloc+0x37` in `libsystem_kernel`, called from SkyLight `WSInitialize+0xd74`
+  (under `SLXServer`). It was handed a null work interval.
+- Why null (`trace_work_interval.sh`): WindowServer's `work_interval_ctl(op 4 = CREATE2, len 0x10)` returns `1`
+  (`EPERM`) and never reaches `kern_work_interval_create`. The only gate before it is
+  `priv_check_cred(cred, 0x3f0 /* PRIV_WORK_INTERVAL */, 0)` at `0xffffff8000839e22`. On a normal system a MAC
+  policy grants that privilege from entitlements; with the amfi stand-in nothing does. SkyLight ignores the error.
+
+Patch 2: `0xffffff8000839e22`, `e8 d9 6d fb ff` -> `31 c0 90 90 90` (the call becomes `xor eax, eax`). In the repo
+as `WORK_INTERVAL_PATCHES` on `xboot-kextd-busy` (PR 11), next to `KEXTD_BUSY_PATCHES`.
+
+Results (QEMU/WHPX, rift's loader tree copy with both patches, `ws_control.img`):
+- `oc/stick_wi.img` (stock `xkc_full`): WindowServer spawns and keeps running, 52 s until `diag.sh` kickstarts
+  it; SIGKILL now works; the respawn runs too. No SIGSEGV, no `posix_spawn` error, nothing abandoned. It asks for
+  `com.apple.CARenderServer` and `com.apple.colorsync.displayservices`. Screen still the text console.
+- `oc/stick_wi_ndrv.img` (same, plus the `IONDRVSupport` collection from update 13): the same, WindowServer even
+  exits with `exit(0)` on SIGTERM, **and the screendump is now a black 1280x800 screen with the macOS arrow cursor
+  in the top-left corner** instead of the kernel text. WindowServer owns the display.
+
+So update 13's "IONDRVSupport changes nothing" was only true while WindowServer was stuck before it ever opened
+a display. All three pieces are needed in QEMU: kextd busy patch, work interval patch, a framebuffer.
+
+Not done: no window is drawn (cursor on black only); whether the recovery UI process starts and why it shows
+nothing was not looked at. `logd` is still missing, so WindowServer's own messages are lost. Nothing was run on
+the Ryzen; there the framebuffer would be `NVRMFB`, and `IONDRVSupport` may compete with it for the card (unverified).
+
 ## Update 16: loader patch for the kextd busy count, and the crash that follows (2026-11-28)
 
 The call. `StartIOKitMatching` (`0xffffff80009d4290`) ends with `mov $1,%esi ... jmp *0x630(%rax)`: a tail call to
