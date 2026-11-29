@@ -5,8 +5,8 @@ use anathema_xboot::macho::KBASE;
 use anathema_xboot::patches::{
     apply_patch_in_buf, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags,
     patch_tsc_ratio_site, prepare_commpage_enter_blob, prepare_loadkexts_blob,
-    relocate_marker_cave, Patch, PatchOutcome, AMD_PATCHES, EARLY_VM_PATCHES, LOG_PA,
-    NOKEXT_PATCHES,
+    relocate_marker_cave, Patch, PatchOutcome, AMD_PATCHES, EARLY_VM_PATCHES, KEXTD_BUSY_PATCHES, LOG_PA,
+    NOKEXT_PATCHES, WORK_INTERVAL_PATCHES,
 };
 
 #[test]
@@ -110,6 +110,8 @@ fn static_patch_tables_are_consistent_and_non_overlapping() {
         ("AMD_PATCHES", AMD_PATCHES),
         ("NOKEXT_PATCHES", NOKEXT_PATCHES),
         ("EARLY_VM_PATCHES", EARLY_VM_PATCHES),
+        ("KEXTD_BUSY_PATCHES", KEXTD_BUSY_PATCHES),
+        ("WORK_INTERVAL_PATCHES", WORK_INTERVAL_PATCHES),
     ] {
         assert!(!table.is_empty(), "{name} should not be empty");
         let mut ranges: Vec<(u64, u64, &str)> = Vec::new();
