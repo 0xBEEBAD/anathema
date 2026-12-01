@@ -692,7 +692,7 @@ mod uefi_app {
             asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack));
             asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack));
             hw.push_str(&alloc::format!("cr0 {:#x} cr3 {:#x} cr4 {:#x}\n", cr0, cr3, cr4));
-            for (n, m) in [
+            let msrs = [
                 ("APIC_BASE", 0x1bu32),
                 ("EFER", 0xc000_0080),
                 ("PAT", 0x277),
@@ -700,7 +700,8 @@ mod uefi_app {
                 ("SYSCFG", 0xc001_0010),
                 ("HWCR", 0xc001_0015),
                 ("TSC_AUX", 0xc000_0103),
-            ] {
+            ];
+            for &(n, m) in &msrs[..if is_amd { msrs.len() } else { 4 }] {
                 hw.push_str(&alloc::format!("msr {} = {:#x}\n", n, rdm(m)));
             }
             for (l, s) in [
