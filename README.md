@@ -25,7 +25,9 @@
 Anathema boots **macOS 27** on a regular PC with **our own boot loader**. No OpenCore. It starts Apple's real Intel macOS 27 kernel from a UEFI loader, loads the kexts it needs, and brings up Apple's real userspace on top.
 
 <p align="center">
-  <img src="site/public/og.png" alt="The macOS 27 kernel's verbose boot log on a monitor, booted by Anathema" width="760">
+  <img src=".github/assets/recovery-language.png" alt="Apple recovery Language Chooser running on Anathema" width="760">
+  <br>
+  <sub>Apple's recovery Language Chooser, drawn by the real WindowServer on Anathema (QEMU on a Ryzen PC, <code>overnight/opus</code> branch).</sub>
 </p>
 
 > [!WARNING]
