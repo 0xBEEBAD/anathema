@@ -49,7 +49,7 @@ Most of what follows was tested in QEMU (UEFI, USB stick, SATA and NVMe disks). 
 | Setup screen ("connect a keyboard or mouse") | ✅ | ❌ |
 | Keyboard and mouse in recovery | ✅¹ | ❌ |
 | Recovery main menu | ✅¹ | ❌ |
-| Installer | ❌ | ❌ |
+| Installer | ✅¹ | ❌ |
 | GPU acceleration, Wi-Fi, audio, Bluetooth, sleep | ❌ | ❌ |
 | AMD multi-core | ❌ | ❌ |
 
