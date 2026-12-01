@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/riftaway7-code/anathema/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/riftaway7-code/anathema?style=for-the-badge&logo=github&labelColor=000000&color=d11a20"></a>
+  <a href="https://github.com/riftaway7-code/anathema/forks"><img alt="Forks" src="https://img.shields.io/github/forks/riftaway7-code/anathema?style=for-the-badge&logo=github&labelColor=000000&color=d11a20"></a>
   <a href="https://discord.gg/ZSQxYC8RT7"><img alt="Discord" src="https://img.shields.io/badge/discord-join%20us-d11a20?style=for-the-badge&logo=discord&logoColor=white&labelColor=000000"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-d11a20?style=for-the-badge&labelColor=000000"></a>
   <img alt="Written in Rust" src="https://img.shields.io/badge/rust-UEFI-d11a20?style=for-the-badge&logo=rust&logoColor=white&labelColor=000000">
