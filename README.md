@@ -27,7 +27,7 @@ Anathema boots **macOS 27** on a regular PC with **our own boot loader**. No Ope
 <p align="center">
   <img src=".github/assets/recovery-language.png" alt="Apple recovery Language Chooser running on Anathema" width="760">
   <br>
-  <sub>Apple's recovery Language Chooser, drawn by the real WindowServer on Anathema (QEMU on a Ryzen PC, <code>overnight/opus</code> branch).</sub>
+  <sub>Apple's recovery Language Chooser, drawn by the real WindowServer on Anathema (QEMU on a Ryzen PC).</sub>
 </p>
 
 > [!WARNING]
@@ -53,7 +53,7 @@ Most of what follows was tested in QEMU (UEFI, USB stick, SATA and NVMe disks). 
 | GPU acceleration, Wi-Fi, audio, Bluetooth, sleep | ❌ | ❌ |
 | AMD multi-core | ❌ | ❌ |
 
-<sub>✅ works · 🟡 partly · ❌ not yet · ¹ on the `overnight/opus` branch, not merged yet (DriverKit HID with boot-arg `dk=0x8001`, see its WindowServer notes 22 to 24)</sub>
+<sub>✅ works · 🟡 partly · ❌ not yet · ¹ needs boot-arg `dk=0x8001` (DriverKit HID) and the QEMU setup in [docs/notes-windowserver.md](docs/notes-windowserver.md), updates 22 to 24</sub>
 
 > [!NOTE]
 > Reaching that setup screen takes more than what is on `main`: the `lifs` kext from the `xboot-kextd-busy` branch (not merged yet), a QEMU-only workaround that unloads `bluetoothd`, and one WindowServer restart from a diagnostic script. These runs also used a loader built from a newer, uncommitted tree; a loader built from `main` alone has not completed this boot.
@@ -61,7 +61,7 @@ Most of what follows was tested in QEMU (UEFI, USB stick, SATA and NVMe disks). 
 ### Open blockers
 
 * **WindowServer does not start on real hardware.** launchd's `posix_spawn` of WindowServer fails with errno 2 (`ENOENT`). The suspected cause is a mismatch: the macOS 27 kernel running with a userspace from a different build. This is not confirmed, and the QEMU fixes have not been tried on that PC.
-* **Keyboard and mouse fixes are not on `main` yet.** On the `overnight/opus` branch they work in QEMU and reach the recovery main menu.
+* **Keyboard and mouse need extra setup.** In QEMU they work with boot-arg `dk=0x8001` and reach the recovery main menu; not tried on real hardware yet.
 
 ### Working
 
@@ -76,7 +76,7 @@ Most of what follows was tested in QEMU (UEFI, USB stick, SATA and NVMe disks). 
 ### In progress
 
 * **Graphics and the installer window.** The NVIDIA GPU driver by NullMoth (RTX 20/30/40/50, separate noncommercial license) is being wired in; WindowServer and the installer need it on real hardware.
-* **USB keyboard and mouse** in the recovery environment: working in QEMU on `overnight/opus`, still to be merged and tried on real hardware.
+* **USB keyboard and mouse** in the recovery environment: working in QEMU with boot-arg `dk=0x8001`, not tried on real hardware yet.
 * **Real hardware tests** (`crates/anathema-setup` builds the `anathema-xboot` USB stick ESP on Windows).
 
 ## How it works
