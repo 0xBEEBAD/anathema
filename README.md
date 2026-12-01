@@ -224,4 +224,4 @@ Anathema contains no Apple code, firmware or images. macOS is licensed by Apple 
 
 ## Credits and license
 
-MIT, see `LICENSE`, with one exception: `crates/anathema-rt/src/aesdev.rs` follows the command and register behaviour of QEMU's `hw/vmapple/aes.c` (GPL-2.0-or-later) and should be treated as GPL-2.0-or-later. QEMU's vmapple machine was also the reference for what the platform looks like. Stela is a separate project and was looked at only for ideas. Anathema is not a fork of it.
+MIT, see `LICENSE`. QEMU's vmapple machine was the reference for what the platform looks like. The AES device model in `crates/anathema-rt/src/aesdev.rs` is our own implementation of that device's behaviour, not a copy of QEMU's code. Stela is a separate project and was looked at only for ideas. Anathema is not a fork of it.
